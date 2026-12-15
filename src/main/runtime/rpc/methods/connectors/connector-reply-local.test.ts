@@ -240,7 +240,8 @@ const replyHandler = CONNECTOR_METHODS.find((method) => method.name === 'connect
 
 type ReplyHandler = typeof replyHandler
 
-/** A fresh module graph over the same journal file: nothing this run kept in memory survives. */
+/** A fresh module graph over the same journal file: nothing this run kept in memory survives, and
+ *  no connector module has loaded yet. */
 async function restart(): Promise<{ handler: ReplyHandler; stop: () => void }> {
   vi.resetModules()
   const registry =
@@ -249,9 +250,6 @@ async function restart(): Promise<{ handler: ReplyHandler; stop: () => void }> {
   registry.setStructuredAgentSessionHost({
     deps: { store: { connectorReplies: () => journal } }
   } as never)
-  await import('../../../../telegram/telegram-bridge-delivery')
-  await import('../../../../lark/lark-message-text')
-  await import('../../../../imessage/imessage-bridge')
   const { CONNECTOR_METHODS: methods } = await import('./connector')
   // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: connector.reply's handler, as above.
   const handler = methods.find((method) => method.name === 'connector.reply')!
@@ -310,6 +308,30 @@ it.each([
     expect(posts[0]).toContain('halfway there')
     expect(posts[1]).toContain('all done')
   } finally {
+    await rig.close()
+  }
+})
+
+it('a duplicate of a reply still being written shares its refusal, and a retry then queues it', async () => {
+  const rig = await telegramRig()
+  const enqueue = journal.enqueueFilled!
+  try {
+    let fail: (error: Error) => void = () => {}
+    journal.enqueueFilled = () => new Promise((_, reject) => (fail = reject))
+    const first = reply(rig, 'reply-concurrent', 'halfway there')
+    const second = reply(rig, 'reply-concurrent', 'halfway there')
+    fail(new Error('journal_write_failed'))
+    await expect(first).rejects.toThrow('journal_write_failed')
+    await expect(second).rejects.toThrow('journal_write_failed')
+    journal.enqueueFilled = enqueue
+    await expect(reply(rig, 'reply-concurrent', 'halfway there')).resolves.toMatchObject({
+      status: 'queued'
+    })
+    rig.online.value = true
+    await rig.settle()
+    expect(rig.posts()).toEqual([expect.stringContaining('halfway there')])
+  } finally {
+    journal.enqueueFilled = enqueue
     await rig.close()
   }
 })

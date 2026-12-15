@@ -9,6 +9,9 @@ import { outcomeSentence } from '../connector-cloud/connector-reply-outcome-sent
 import { capAnswer } from '../connector-cloud/connector-snapshot'
 import type { ConversationEvent } from './external-conversation-events'
 import { connectorPostAttempts } from './connector-post-attempts'
+import { parseTelegramConversationExternalId } from '../telegram/telegram-addressing'
+import { telegramReplyAccount } from '../telegram/telegram-bridge-delivery'
+import { larkReplyAccount, parseLarkConversationExternalId } from '../lark/lark-message-text'
 
 type Filled = JournalConnectorReplyRow & { fill: NonNullable<JournalConnectorReplyRow['fill']> }
 
@@ -30,18 +33,29 @@ export function localTurnReplyDeliveryId(
 }
 
 type ConversationKey = { source: string; externalId: string }
-const localReplyAccounts = new Map<string, (externalId: string) => string | null>()
 
-/** A local connector names the outbox account its drainer posts a conversation's rows from. */
-export function registerLocalReplyAccount(
-  source: string,
-  account: (externalId: string) => string | null
-): void {
-  localReplyAccounts.set(source, account)
+// Each local connector's outbox account for a conversation, loaded with this module so a reply never
+// waits on its connector's lazy start.
+const LOCAL_REPLY_ACCOUNTS: Record<string, (externalId: string) => string | null> = {
+  telegram: (id) => {
+    const target = parseTelegramConversationExternalId(id)
+    return target ? telegramReplyAccount(target.telegramBotId) : null
+  },
+  lark: (id) => {
+    const parsed = parseLarkConversationExternalId(id)
+    return parsed ? larkReplyAccount(parsed.appId) : null
+  },
+  // A binding's conversation id is its outbox account.
+  imessage: (id) => (id.startsWith('imessage:') ? id : null)
 }
 
+// Replies being written, by pane and reply id.
+const queueing = new Map<string, Promise<void>>()
+
 export function localReplyAccount(key: ConversationKey): string | null {
-  return localReplyAccounts.get(key.source)?.(key.externalId) ?? null
+  return Object.hasOwn(LOCAL_REPLY_ACCOUNTS, key.source)
+    ? LOCAL_REPLY_ACCOUNTS[key.source](key.externalId)
+    : null
 }
 
 /** `orca bot reply` in a local connector's chat: a report row its own drainer posts, once per reply id. */
@@ -53,12 +67,18 @@ export async function queueLocalReply(
   if (!journal?.enqueueFilled || !account) {
     throw new Error('connector_not_connected')
   }
+  const queued = `${paneKey}\0${replyId}`
+  // A duplicate while the first is queueing shares its outcome, refusal included.
+  const running = queueing.get(queued)
+  if (running) {
+    return running
+  }
   // Rows go once sent: this run's note keeps a retry after the post from posting it again.
   if (connectorPostAttempts.tried(paneKey, replyId)) {
     return
   }
   const takeBack = connectorPostAttempts.attempted(paneKey, replyId, key.externalId)
-  await journal
+  const run = journal
     .enqueueFilled({
       account,
       // Led by the turn's start: the same row across restarts, and before the turn's final report.
@@ -69,10 +89,16 @@ export async function queueLocalReply(
       filledAt: Date.now(),
       turnStartedAt: turnId
     })
-    .catch((error: unknown) => {
-      takeBack()
-      throw error
-    })
+    .then(
+      () => undefined,
+      (error: unknown) => {
+        takeBack()
+        throw error
+      }
+    )
+    .finally(() => queueing.delete(queued))
+  queueing.set(queued, run)
+  return run
 }
 type LocalReply = {
   paneKey: string

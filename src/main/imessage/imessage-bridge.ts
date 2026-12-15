@@ -18,8 +18,7 @@ import {
   enqueueLocalTurnReply,
   LOCAL_REPORT_DELIVERY_PREFIX,
   localOwnedTurnReplyProse,
-  localReplyText,
-  registerLocalReplyAccount
+  localReplyText
 } from '../external-conversations/local-connector-replies'
 import type { Binding, Transport } from './imessage-transport'
 import type { SelfRow } from './chat-db-reader'
@@ -68,11 +67,6 @@ function choice(prompt: ConnectorPrompt) {
 function isStop(text: string) {
   return /^stop$/i.test(text.trim())
 }
-
-// A binding's conversation id is its outbox account.
-registerLocalReplyAccount('imessage', (externalId) =>
-  externalId.startsWith('imessage:') ? externalId : null
-)
 
 export function createIMessageBridge(binding: Binding, deps: BridgeDeps) {
   const { generation, botId, dedicated } = binding

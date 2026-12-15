@@ -5,12 +5,7 @@ import type { ConnectorPrompt } from '../../shared/connectors/connector-cloud-co
 import type { ExternalConversationHost } from '../external-conversations/external-conversation-host'
 import type { ExternalConversationSeam } from '../external-conversations/external-conversation-seam'
 import { canActOnLocalConversation } from '../external-conversations/local-connector-admission'
-import { registerLocalReplyAccount } from '../external-conversations/local-connector-replies'
-import {
-  parseTelegramConversationExternalId,
-  type TelegramConversationTarget,
-  type TelegramRoutedCallback
-} from './telegram-addressing'
+import type { TelegramConversationTarget, TelegramRoutedCallback } from './telegram-addressing'
 import {
   TelegramApiError,
   type TelegramInlineKeyboardMarkup,
@@ -39,10 +34,6 @@ export type PendingTelegramPrompt = {
 }
 
 export const telegramReplyAccount = (id: string): string => `telegram:${id}`
-registerLocalReplyAccount('telegram', (externalId) => {
-  const target = parseTelegramConversationExternalId(externalId)
-  return target ? telegramReplyAccount(target.telegramBotId) : null
-})
 
 export const buildStopKeyboard = (id: string): TelegramInlineKeyboardMarkup => ({
   inline_keyboard: [[{ text: 'Stop', callback_data: `s:${id.slice(0, 48)}`, style: 'danger' }]]

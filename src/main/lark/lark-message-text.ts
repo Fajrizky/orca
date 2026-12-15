@@ -1,7 +1,6 @@
 // Conversation ID helpers and message text/mention extraction for Feishu/Lark events.
 import { asLarkRecord, asLarkString, type LarkRawRecord } from './lark-http-transport'
 import type { LarkMessageMention } from './lark-ws-events'
-import { registerLocalReplyAccount } from '../external-conversations/local-connector-replies'
 
 /** A post node's text; an anchor keeps its destination beside a different label (`label (href)`)
  *  so the agent receives the address the label hides, without duplicating an already-visible URL.
@@ -61,10 +60,6 @@ export function parseLarkConversationExternalId(
   }
   return { appId: externalId.slice(0, idx), containerId: externalId.slice(idx + 1) }
 }
-registerLocalReplyAccount('lark', (externalId) => {
-  const parsed = parseLarkConversationExternalId(externalId)
-  return parsed ? larkReplyAccount(parsed.appId) : null
-})
 
 // These message types carry only resource keys and metadata, never readable text.
 export const ATTACHMENT_ONLY_MSG_TYPES: ReadonlySet<string> = new Set([
