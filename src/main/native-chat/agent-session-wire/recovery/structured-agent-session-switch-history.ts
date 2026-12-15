@@ -35,7 +35,12 @@ export function switchBatches(
   }))
 }
 
-type Check = { key: string; state: 'pending' | 'allowed' | 'blocked'; until: number }
+type Check = {
+  settled?: Promise<boolean | void>
+  key: string
+  state: 'pending' | 'allowed' | 'blocked'
+  until: number
+}
 type Wake = (ids: ReadonlySet<string>) => void
 
 export function createHistoryCheck(
@@ -86,20 +91,20 @@ export function createHistoryCheck(
     checks.set(id, state)
     const valid = () =>
       checks.get(id) === state && current() && adapter.idle() && keyFor(entry, adapter) === key
-    const settle = async () => {
+    const settle = async (): Promise<boolean> => {
       const release = await pool.acquire(0)
       let allowed: boolean
       try {
         const remaining = deadline - now()
         if (remaining <= 0 || !valid()) {
-          return
+          return false
         }
         allowed = await adapter.canFollow!(entry, valid, remaining).catch(() => false)
       } finally {
         release()
       }
       if (!valid()) {
-        return
+        return false
       }
       state.state = allowed ? 'allowed' : 'blocked'
       state.until = now() + (allowed ? 15_000 : 300_000)
@@ -107,6 +112,7 @@ export function createHistoryCheck(
         await onAllowed?.()
         if (valid()) {
           wake?.(new Set([id]))
+          return true
         }
       } else {
         await notes.writeResult(
@@ -118,8 +124,9 @@ export function createHistoryCheck(
           await verdicts.releaseSwitched(id, cut)
         }
       }
+      return false
     }
-    void settle()
+    state.settled = settle()
       .catch(warn)
       .finally(() => {
         if (state.state === 'pending' && checks.get(id) === state) {
@@ -192,6 +199,13 @@ export function createHistoryCheck(
       }
     },
     admit,
+    // The explicit wake owns approval only until its scoped passes return.
+    async retryManualWhenAllowed(id: string, retry: string[]) {
+      const check = checks.get(id)
+      if (check?.state === 'pending' && (await check.settled)) {
+        retry.push(id)
+      }
+    },
     forget: (id: string) => checks.delete(id),
     clear: () => checks.clear(),
     retain: (shown: ReadonlySet<string>) =>

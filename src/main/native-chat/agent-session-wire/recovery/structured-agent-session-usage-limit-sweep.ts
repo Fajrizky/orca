@@ -177,6 +177,7 @@ export async function runUsageLimitContinueSweep(args: {
   )
   const due: { id: string; cut: Cut; at: number }[] = []
   const discardedIds: string[] = []
+  const manualChecks: Promise<void>[] = []
   for (const id of candidates) {
     if ((!deps.sessions.has(id) && !cold.has(id)) || inFlightSends?.has(id)) {
       continue
@@ -255,14 +256,20 @@ export async function runUsageLimitContinueSweep(args: {
     if (!blocked && now < retryAt) {
       continue
     }
-    if (
-      !blocked &&
-      read &&
-      deps.accountSwitch &&
-      holds.movedForCut(id, read) &&
-      !deps.accountSwitch.history.admit(id, read, args.onDeferredSwitchWake)
-    ) {
-      continue
+    if (!blocked && read && deps.accountSwitch && holds.movedForCut(id, read)) {
+      if (
+        !args.onContinued &&
+        !deps.accountSwitch.wasSwitched(id, read) &&
+        (read.resetsAt ?? Infinity) > now
+      ) {
+        continue
+      }
+      if (!deps.accountSwitch.history.admit(id, read, args.onDeferredSwitchWake)) {
+        if (args.onContinued) {
+          manualChecks.push(deps.accountSwitch.history.retryManualWhenAllowed(id, discardedIds))
+        }
+        continue
+      }
     }
     if (blocked || (holds.askForRelaunchRoom(id, cut, deps.now()), !eligible(id, cut))) {
       await releaseNotContinued()
@@ -288,5 +295,8 @@ export async function runUsageLimitContinueSweep(args: {
     inFlightSends,
     send: (id, cut) => sendSwitchedUsageLimitContinue({ ...args, id, cut })
   })
+  if (manualChecks.length) {
+    await Promise.all(manualChecks)
+  }
   return { ...applied, discardedIds }
 }
