@@ -8,7 +8,10 @@ import {
   CONNECTOR_CLOUD_REPLY_CHOICES_FEATURE,
   CONNECTOR_CLOUD_REPLY_CHOICES_REF_FEATURE
 } from '../../../../shared/connector-cloud-features'
-import { CONNECTOR_SOURCE_NAMES } from '../../../../shared/connectors/external-conversation-link'
+import {
+  CONNECTOR_SOURCE_NAMES,
+  type ConnectorSource
+} from '../../../../shared/connectors/external-conversation-link'
 import type { ExternalConversationSeam } from '../../../external-conversations/external-conversation-seam'
 import { localReplyAccount } from '../../../external-conversations/local-connector-replies'
 
@@ -64,10 +67,12 @@ export function localConnectorTextOnly(
   paneKey: string
 ): ConnectorActError | null {
   const key = runtime.getExternalConversationSeam()?.replyTarget(paneKey)?.key
-  return key && localReplyAccount(key)
-    ? new ConnectorActError(
-        'local_connector_text_only',
-        `Nothing was posted: in ${CONNECTOR_SOURCE_NAMES[key.source]}, \`orca bot reply\` takes only --text. Files, cards, buttons, reactions and line notes work in Slack, GitHub, Linear and Discord.`
-      )
-    : null
+  return key && localReplyAccount(key) ? localTextOnlyRefusal(key.source) : null
+}
+
+export function localTextOnlyRefusal(source: ConnectorSource): ConnectorActError {
+  return new ConnectorActError(
+    'local_connector_text_only',
+    `Nothing was posted: in ${CONNECTOR_SOURCE_NAMES[source]}, \`orca bot reply\` takes only --text. Files, cards, buttons, reactions and line notes work in Slack, GitHub, Linear and Discord.`
+  )
 }

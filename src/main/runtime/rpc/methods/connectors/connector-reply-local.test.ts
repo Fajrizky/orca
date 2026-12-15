@@ -3,7 +3,7 @@
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, expect, it } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { chatPaneKey } from '../../../../../shared/agent-session/view/structured-agent-session-projection'
 import { folderWorkspaceKey } from '../../../../../shared/workspace/identity/workspace-scope'
 import type { ConnectorReplyJournal } from '../../../../connector-cloud/connector-reply-outbox'
@@ -35,6 +35,8 @@ import { CONNECTOR_METHODS } from './connector'
 const CHAT = '66666666-6666-4666-8666-666666666666'
 const PANE = chatPaneKey(CHAT)
 const BOT = { id: 'bot-wren', folderWorkspaceId: 'folder-wren' }
+// After the turn's start (1), as a turn's end always is.
+const NOW = 1_800_000_000_000
 
 type Rig = {
   key: { source: 'telegram' | 'lark' | 'imessage'; externalId: string }
@@ -61,7 +63,7 @@ beforeEach(() => {
       readOwedJournalConnectorReplies(db, account, after, limit),
     fillOutcomes: async () => false,
     enqueueFilled: async (row) => enqueueFilledJournalConnectorReply(db, row),
-    sent: async (keys) => sentJournalConnectorReplies(db, keys, Date.now())
+    sent: async (keys) => sentJournalConnectorReplies(db, keys, NOW)
   }
   // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: connector.reply reads only the journal's reply outbox
   setStructuredAgentSessionHost({
@@ -96,7 +98,7 @@ function watchingSeam(linked: boolean) {
         turnId: 1,
         stopReason: null,
         lastAssistantMessage: text,
-        at: Date.now(),
+        at: NOW,
         origin: 'delivery'
       })
     }
@@ -214,7 +216,7 @@ async function imessageRig(): Promise<Rig> {
         }
         return { rows: [] }
       }) as never,
-      now: () => Date.now()
+      now: () => NOW
     }
   )
   return {
@@ -236,7 +238,28 @@ async function imessageRig(): Promise<Rig> {
 const replyHandler = CONNECTOR_METHODS.find((method) => method.name === 'connector.reply')!
   .handler as (params: unknown, context: unknown) => Promise<unknown>
 
-function reply(rig: Rig, replyId: string, text: string) {
+type ReplyHandler = typeof replyHandler
+
+/** A fresh module graph over the same journal file: nothing this run kept in memory survives. */
+async function restart(): Promise<{ handler: ReplyHandler; stop: () => void }> {
+  vi.resetModules()
+  const registry =
+    await import('../../../../native-chat/agent-session-wire/host/structured-agent-session-registry')
+  // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: connector.reply reads only the journal's reply outbox
+  registry.setStructuredAgentSessionHost({
+    deps: { store: { connectorReplies: () => journal } }
+  } as never)
+  await import('../../../../telegram/telegram-bridge-delivery')
+  await import('../../../../lark/lark-message-text')
+  await import('../../../../imessage/imessage-bridge')
+  const { CONNECTOR_METHODS: methods } = await import('./connector')
+  // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: connector.reply's handler, as above.
+  const handler = methods.find((method) => method.name === 'connector.reply')!
+    .handler as ReplyHandler
+  return { handler, stop: () => registry.setStructuredAgentSessionHost(null) }
+}
+
+function reply(rig: Rig, replyId: string, text: string, handler: ReplyHandler = replyHandler) {
   const runtime = {
     bots: { enabled: () => true, list: () => [BOT] },
     getExternalConversationSeam: () => ({
@@ -251,7 +274,7 @@ function reply(rig: Rig, replyId: string, text: string) {
     getConnectorCloud: () => null,
     ...rig.drainers
   }
-  return replyHandler({ sessionId: CHAT, replyId, text }, { runtime })
+  return handler({ sessionId: CHAT, replyId, text }, { runtime })
 }
 
 it.each([
@@ -265,8 +288,17 @@ it.each([
     // Offline: the reply and the turn's final message both wait in the outbox.
     await expect(reply(rig, `reply-${rig.key.source}`, 'halfway there')).resolves.toEqual(queued)
     await expect(reply(rig, `reply-${rig.key.source}`, 'halfway there')).resolves.toEqual(queued)
+    // The same reply id again after a restart, still offline: the journal holds one row.
+    const restarted = await restart()
+    try {
+      await expect(
+        reply(rig, `reply-${rig.key.source}`, 'halfway there', restarted.handler)
+      ).resolves.toEqual(queued)
+    } finally {
+      restarted.stop()
+    }
     rig.endTurn('all done')
-    await new Promise((resolve) => setTimeout(resolve, 20))
+    await vi.waitFor(() => expect(readJournalConnectorReplies(db)).toHaveLength(2))
     rig.online.value = true
     await rig.settle()
     await rig.settle()

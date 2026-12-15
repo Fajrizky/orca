@@ -38,7 +38,7 @@ import {
   queueLocalReply
 } from '../../../../external-conversations/local-connector-replies'
 import { wakeReplyDrainers } from '../../../../external-conversations/connector-replies-filled'
-import { localConnectorTextOnly } from '../connector-act-error'
+import { localTextOnlyRefusal } from '../connector-act-error'
 
 export function requireSeam(
   runtime: Pick<OrcaRuntimeService, 'getExternalConversationSeam'>
@@ -82,9 +82,8 @@ export const CONNECTOR_METHODS = [
       if (!conversation) {
         // Line notes need a pull request. The connector's own drainer posts the words, in order
         // with the turn's final message.
-        const textOnly = review && localConnectorTextOnly(context.runtime, paneKey)
-        if (textOnly) {
-          throw textOnly
+        if (review) {
+          throw localTextOnlyRefusal(target.key.source)
         }
         const journal = getStructuredAgentSessionHost()?.deps.store.connectorReplies()
         await queueLocalReply(journal, {

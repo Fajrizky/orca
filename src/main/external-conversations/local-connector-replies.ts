@@ -14,7 +14,7 @@ type Filled = JournalConnectorReplyRow & { fill: NonNullable<JournalConnectorRep
 
 export const LOCAL_REPORT_DELIVERY_PREFIX = 'report:'
 
-// Led by the time, so a chat's report rows drain (in delivery id order) in the order they were written.
+// Led by a time, so report rows (not inbound answers) drain in delivery id order oldest first.
 function reportDeliveryId(at: number, ...parts: unknown[]): string {
   const hash = createHash('sha256').update(parts.join('\0')).digest('hex').slice(0, 24)
   return `${LOCAL_REPORT_DELIVERY_PREFIX}${at.toString(36).padStart(9, '0')}${hash}`
@@ -53,19 +53,20 @@ export async function queueLocalReply(
   if (!journal?.enqueueFilled || !account) {
     throw new Error('connector_not_connected')
   }
+  // Rows go once sent: this run's note keeps a retry after the post from posting it again.
   if (connectorPostAttempts.tried(paneKey, replyId)) {
     return
   }
   const takeBack = connectorPostAttempts.attempted(paneKey, replyId, key.externalId)
-  const at = Date.now()
   await journal
     .enqueueFilled({
       account,
-      deliveryId: reportDeliveryId(at, paneKey, replyId),
+      // Led by the turn's start: the same row across restarts, and before the turn's final report.
+      deliveryId: reportDeliveryId(turnId, paneKey, replyId),
       conversation: key,
       sessionId: chatPaneKeySessionId(paneKey) ?? paneKey,
       prose: capAnswer(text, JOURNAL_CONNECTOR_REPLY_PROSE_BYTES),
-      filledAt: at,
+      filledAt: Date.now(),
       turnStartedAt: turnId
     })
     .catch((error: unknown) => {
