@@ -8,6 +8,9 @@ import {
   CONNECTOR_CLOUD_REPLY_CHOICES_FEATURE,
   CONNECTOR_CLOUD_REPLY_CHOICES_REF_FEATURE
 } from '../../../../shared/connector-cloud-features'
+import { CONNECTOR_SOURCE_NAMES } from '../../../../shared/connectors/external-conversation-link'
+import type { ExternalConversationSeam } from '../../../external-conversations/external-conversation-seam'
+import { localReplyAccount } from '../../../external-conversations/local-connector-replies'
 
 /** A refusal whose code the CLI reads and whose message a bot can act on. */
 export class ConnectorActError extends Error {
@@ -53,4 +56,18 @@ export function requireChoicesCapability(
       "Orca Cloud can't clear reply buttons on edit yet."
     )
   }
+}
+
+/** A local connector's chat takes `bot reply --text` only; null for any other chat. */
+export function localConnectorTextOnly(
+  runtime: { getExternalConversationSeam(): Pick<ExternalConversationSeam, 'replyTarget'> | null },
+  paneKey: string
+): ConnectorActError | null {
+  const key = runtime.getExternalConversationSeam()?.replyTarget(paneKey)?.key
+  return key && localReplyAccount(key)
+    ? new ConnectorActError(
+        'local_connector_text_only',
+        `Nothing was posted: in ${CONNECTOR_SOURCE_NAMES[key.source]}, \`orca bot reply\` takes only --text. Files, cards, buttons, reactions and line notes work in Slack, GitHub, Linear and Discord.`
+      )
+    : null
 }

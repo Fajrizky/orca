@@ -8,10 +8,17 @@ import type { ConnectorReplyJournal } from '../connector-cloud/connector-reply-o
 import { outcomeSentence } from '../connector-cloud/connector-reply-outcome-sentence'
 import { capAnswer } from '../connector-cloud/connector-snapshot'
 import type { ConversationEvent } from './external-conversation-events'
+import { connectorPostAttempts } from './connector-post-attempts'
 
 type Filled = JournalConnectorReplyRow & { fill: NonNullable<JournalConnectorReplyRow['fill']> }
 
 export const LOCAL_REPORT_DELIVERY_PREFIX = 'report:'
+
+// Led by the time, so a chat's report rows drain (in delivery id order) in the order they were written.
+function reportDeliveryId(at: number, ...parts: unknown[]): string {
+  const hash = createHash('sha256').update(parts.join('\0')).digest('hex').slice(0, 24)
+  return `${LOCAL_REPORT_DELIVERY_PREFIX}${at.toString(36).padStart(9, '0')}${hash}`
+}
 
 export function localTurnReplyDeliveryId(
   externalId: string,
@@ -19,11 +26,59 @@ export function localTurnReplyDeliveryId(
   at: number,
   prose: string
 ): string {
-  const hash = createHash('sha256')
-    .update(`${externalId}\0${turnId ?? ''}\0${at}\0${prose}`)
-    .digest('hex')
-    .slice(0, 24)
-  return `${LOCAL_REPORT_DELIVERY_PREFIX}${hash}`
+  return reportDeliveryId(at, externalId, turnId ?? '', at, prose)
+}
+
+type ConversationKey = { source: string; externalId: string }
+const localReplyAccounts = new Map<string, (externalId: string) => string | null>()
+
+/** A local connector names the outbox account its drainer posts a conversation's rows from. */
+export function registerLocalReplyAccount(
+  source: string,
+  account: (externalId: string) => string | null
+): void {
+  localReplyAccounts.set(source, account)
+}
+
+export function localReplyAccount(key: ConversationKey): string | null {
+  return localReplyAccounts.get(key.source)?.(key.externalId) ?? null
+}
+
+/** `orca bot reply` in a local connector's chat: a report row its own drainer posts, once per reply id. */
+export async function queueLocalReply(
+  journal: ConnectorReplyJournal | null | undefined,
+  { paneKey, replyId, key, text, turnId }: LocalReply
+): Promise<void> {
+  const account = localReplyAccount(key)
+  if (!journal?.enqueueFilled || !account) {
+    throw new Error('connector_not_connected')
+  }
+  if (connectorPostAttempts.tried(paneKey, replyId)) {
+    return
+  }
+  const takeBack = connectorPostAttempts.attempted(paneKey, replyId, key.externalId)
+  const at = Date.now()
+  await journal
+    .enqueueFilled({
+      account,
+      deliveryId: reportDeliveryId(at, paneKey, replyId),
+      conversation: key,
+      sessionId: chatPaneKeySessionId(paneKey) ?? paneKey,
+      prose: capAnswer(text, JOURNAL_CONNECTOR_REPLY_PROSE_BYTES),
+      filledAt: at,
+      turnStartedAt: turnId
+    })
+    .catch((error: unknown) => {
+      takeBack()
+      throw error
+    })
+}
+type LocalReply = {
+  paneKey: string
+  replyId: string
+  key: ConversationKey
+  text: string
+  turnId: number
 }
 
 /** Extracts the prose from a non-outbox conversation-owned turn-ended event, if any. */
