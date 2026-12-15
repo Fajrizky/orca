@@ -1,5 +1,10 @@
 import { useCallback, useEffect, useLayoutEffect, useRef } from 'react'
-import { subscribeCmdJRowIndexJump } from '@/lib/workspace/search/palette/cmd-j-row-index-jump'
+import {
+  peekPendingCmdJLoadingInput,
+  subscribeCmdJRowIndexJump,
+  takePendingCmdJEarlyGestures,
+  type ColdCmdJKeyGesture
+} from '@/lib/workspace/search/palette/cmd-j-row-index-jump'
 import type { WorktreeJumpPaletteFilter } from '../results/use-worktree-jump-palette-filter'
 import type { WorktreeJumpPaletteLocalState } from '../state/use-worktree-jump-palette-local-state'
 import type { WorktreeJumpPaletteQuickActions } from './use-worktree-jump-palette-quick-actions'
@@ -27,8 +32,11 @@ export function useWorktreeJumpPaletteCreateAction({
   visible,
   hasQuery,
   query,
+  deferredQuery,
   handleSelectItem,
   inputRef,
+  coldCaretRef,
+  liveScopeRef,
   setDialogElement,
   resultsReady,
   revealResultsNow,
@@ -75,6 +83,62 @@ export function useWorktreeJumpPaletteCreateAction({
     }
   }, [digitShortcutItemsRef, handleSelectItem, resultsReady])
 
+  const queuedEarlyGesturesRef = useRef<ColdCmdJKeyGesture[]>([])
+  const replayingForQueryRef = useRef<string | null>(null)
+  useEffect(() => {
+    if (!visible) {
+      queuedEarlyGesturesRef.current = []
+      replayingForQueryRef.current = null
+      return
+    }
+    if (replayingForQueryRef.current !== null && replayingForQueryRef.current !== query) {
+      queuedEarlyGesturesRef.current = []
+      replayingForQueryRef.current = null
+    }
+    if (!resultsReady || deferredQuery !== query) {
+      return
+    }
+    const newlyTaken = takePendingCmdJEarlyGestures()
+    if (newlyTaken.length > 0) {
+      queuedEarlyGesturesRef.current.push(...newlyTaken)
+      replayingForQueryRef.current = query
+    }
+    if (queuedEarlyGesturesRef.current.length === 0) {
+      return
+    }
+    let frameId: number | null = null
+    const replayNext = (): void => {
+      frameId = null
+      const input = inputRef.current
+      const gesture = queuedEarlyGesturesRef.current.shift()
+      if (!input || !gesture) {
+        return
+      }
+      input.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: gesture.key,
+          code: gesture.code ?? '',
+          ctrlKey: Boolean(gesture.ctrlKey),
+          metaKey: Boolean(gesture.metaKey),
+          shiftKey: Boolean(gesture.shiftKey),
+          altKey: Boolean(gesture.altKey),
+          bubbles: true,
+          cancelable: true
+        })
+      )
+      if (queuedEarlyGesturesRef.current.length > 0) {
+        // Yield a frame between gestures so React commits selection updates (e.g. ArrowDown before Enter).
+        frameId = window.requestAnimationFrame(replayNext)
+      }
+    }
+    frameId = window.requestAnimationFrame(replayNext)
+    return () => {
+      if (frameId !== null) {
+        window.cancelAnimationFrame(frameId)
+      }
+    }
+  }, [deferredQuery, inputRef, query, resultsReady, visible])
+
   const handleCreateWorktree = createWorktreeJumpPaletteWorktreeHandler(createWorktreeInput)
 
   const handleCloseAutoFocus = useCallback((event: Event) => event.preventDefault(), [])
@@ -84,7 +148,40 @@ export function useWorktreeJumpPaletteCreateAction({
       setDialogElement(node?.closest<HTMLElement>('[role="dialog"]') ?? null),
     [setDialogElement]
   )
-  const handleOpenAutoFocus = useCallback((_event: Event) => {}, [])
+  const handleOpenAutoFocus = useCallback(
+    (event: Event) => {
+      const latestSnapshot = peekPendingCmdJLoadingInput()
+      const caret = latestSnapshot
+        ? (() => {
+            const offset =
+              liveScopeRef.current === 'bots' &&
+              latestSnapshot.enteredBotScope &&
+              (latestSnapshot.query.startsWith('@') || latestSnapshot.query.startsWith('＠'))
+                ? 1
+                : 0
+            return {
+              start: Math.max(0, latestSnapshot.selectionStart - offset),
+              end: Math.max(0, latestSnapshot.selectionEnd - offset)
+            }
+          })()
+        : coldCaretRef.current
+      if (!caret) {
+        return
+      }
+      coldCaretRef.current = null
+      const input = inputRef.current
+      if (!input) {
+        return
+      }
+      // Preserve the exact caret from the cold-load fallback so Radix autofocus does not select-all and overwrite typed text.
+      event.preventDefault()
+      input.focus({ preventScroll: true })
+      const start = Math.min(caret.start, input.value.length)
+      const end = Math.min(caret.end, input.value.length)
+      input.setSelectionRange(start, end)
+    },
+    [coldCaretRef, inputRef, liveScopeRef]
+  )
   return {
     handleCreateWorktree,
     handleCloseAutoFocus,

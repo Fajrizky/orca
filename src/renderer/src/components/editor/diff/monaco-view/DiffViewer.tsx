@@ -6,10 +6,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import { DiffEditor, type DiffOnMount } from '@monaco-editor/react'
 import type { IDisposable, editor } from 'monaco-editor'
 import { useAppStoreKey } from '@/store/use-app-store-keys'
-import {
-  diffViewStateCache,
-  setWithLRU
-} from '@/components/editor/model-lifetime/retention/editor-view-state-cache'
+import { diffViewStateCache } from '@/components/editor/model-lifetime/retention/editor-view-state-cache'
 import { useContextualCopySetup } from '../../contextual-copy/useContextualCopySetup'
 import { useDiffCommentDecorator } from '../../../diff-comments/useDiffCommentDecorator'
 import { toast } from 'sonner'
@@ -30,7 +27,10 @@ import { useDiffViewerFirstChangeAutoScroll } from './useDiffViewerFirstChangeAu
 import { getDiffViewerLargeDiffSaveAction } from '../large-files/diff-viewer-large-diff-save-action'
 import type { DiffViewerProps } from './diff-viewer-props'
 import { syncDiffEditorOriginalWordWrap } from './diff-editor-word-wrap-options'
-import { restoreDiffViewStateWhileLayoutSettles } from './diff-view-state-restore'
+import {
+  restoreDiffViewStateWhileLayoutSettles,
+  snapshotDiffViewState
+} from './diff-view-state-restore'
 import { useDiffEditorRegistration } from '../review/diff-navigation-context'
 import { preserveDiffViewStateAcrossModelSwaps } from './diff-model-swap-view-state'
 import { MONACO_CARD_INSET_CLASS } from '../../monaco/monaco-surface-insets'
@@ -50,6 +50,7 @@ import { useDiffViewerEditorOptions } from './use-diff-viewer-editor-options'
 import { diffModifiedFileText } from './diff-model-file-text'
 import { withoutByteOrderMark } from '../../../../../../shared/text/byte-order-mark'
 import { appStoreActions } from '@/store/actions'
+import { useEditorAutoFocusOwnerRef } from '../../commands/editor-command-owner-context'
 
 export default function DiffViewer({
   modelKey,
@@ -75,6 +76,7 @@ export default function DiffViewer({
   largeDiffSaveContentAvailable
 }: DiffViewerProps): React.JSX.Element {
   const t = useTranslate()
+  const autoFocusOwnerRef = useEditorAutoFocusOwnerRef()
   const diffWordWrap = useAppStoreKey('settings', (settings) => settings?.diffWordWrap)
   const monacoTheme = useMonacoTheme()
   // One read: the stable notes array and the copy it belongs to; filter below so unrelated writes don't invalidate.
@@ -339,26 +341,26 @@ export default function DiffViewer({
           cleanupModifiedFindShortcut()
           modelContentSub.dispose()
         })
-
-        modifiedEditor.focus()
-      } else {
-        diffEditor.focus()
+      }
+      if (autoFocusOwnerRef.current) {
+        ;(editable ? modifiedEditor : diffEditor).focus()
       }
     },
-    [editable, setupCopy, modelKey, filePath, sideBySide, registerDiffEditor, unregisterDiffEditor]
+    [
+      autoFocusOwnerRef,
+      editable,
+      setupCopy,
+      modelKey,
+      filePath,
+      sideBySide,
+      registerDiffEditor,
+      unregisterDiffEditor
+    ]
   )
 
   // Snapshot on layout cleanup before unmount, avoiding scroll-time writes.
   useLayoutEffect(() => {
-    return () => {
-      const de = diffEditorRef.current
-      if (de) {
-        const currentViewState = de.saveViewState()
-        if (currentViewState) {
-          setWithLRU(diffViewStateCache, modelKey, currentViewState)
-        }
-      }
-    }
+    return () => snapshotDiffViewState(diffEditorRef.current, modelKey)
   }, [modelKey])
 
   useEffect(() => {

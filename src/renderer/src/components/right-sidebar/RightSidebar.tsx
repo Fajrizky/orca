@@ -59,6 +59,9 @@ import { useRightSidebarPanelWidth } from './layout/use-right-sidebar-panel-widt
 import { selectWorktreeCreationSurfaceShown } from '@/lib/workspace/creation/worktree-creation-surface'
 import { appStoreActions } from '@/store/actions'
 
+// Tracked across unmounts so a route request fired while the lazy sidebar was closed still focuses vault search on first mount.
+let seenVaultFocusRouteRequestId = 0
+
 function RightSidebarInner(): React.JSX.Element {
   const t = useTranslate()
   const contextPlugin = useActivityBarContextPlugin()
@@ -74,7 +77,7 @@ function RightSidebarInner(): React.JSX.Element {
   const routeRequestId = useAppStoreKey('rightSidebarRouteRequestId')
   const routeFocusesVaultSearch = useAppStoreKey('rightSidebarRouteFocusesVaultSearch')
   const settingsFocusRequested = useAppStoreKey('aiVaultSearchFocusRequested')
-  const lastRouteRequestId = useRef(routeRequestId)
+  const lastRouteRequestId = useRef(seenVaultFocusRouteRequestId)
   const [focusVaultSearch, setFocusVaultSearch] = useState(false)
   const setRightSidebarWidth = appStoreActions.setRightSidebarWidth
   const toggleRightSidebar = appStoreActions.toggleRightSidebar
@@ -137,6 +140,7 @@ function RightSidebarInner(): React.JSX.Element {
       return
     }
     lastRouteRequestId.current = routeRequestId
+    seenVaultFocusRouteRequestId = routeRequestId
     setFocusVaultSearch(
       routeFocusesVaultSearch &&
         rightSidebarOpen &&

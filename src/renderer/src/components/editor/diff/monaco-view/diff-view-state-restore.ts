@@ -1,4 +1,8 @@
 import type { IDisposable, editor } from 'monaco-editor'
+import {
+  diffViewStateCache,
+  setWithLRU
+} from '@/components/editor/model-lifetime/retention/editor-view-state-cache'
 
 const SETTLE_WINDOW_MS = 1000
 
@@ -127,4 +131,14 @@ export function restoreDiffViewStateWhileLayoutSettles(
   )
 
   return { dispose: stopSettling }
+}
+
+export function snapshotDiffViewState(
+  diffEditor: editor.IStandaloneDiffEditor | null,
+  modelKey: string
+): void {
+  const currentViewState = diffEditor?.saveViewState()
+  if (currentViewState) {
+    setWithLRU(diffViewStateCache, modelKey, currentViewState)
+  }
 }

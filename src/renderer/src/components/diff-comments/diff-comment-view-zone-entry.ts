@@ -1,5 +1,6 @@
 import type { editor as monacoEditor } from 'monaco-editor'
-import type { Root } from 'react-dom/client'
+import { createRoot, type Root } from 'react-dom/client'
+import { installDiffCommentZoneMouseDownStopper } from './diff-comment-zone-mouse-events'
 
 export type ZoneEntry = {
   zoneId: string
@@ -76,8 +77,71 @@ export type OpenDiffCommentDraft = (
   createComment?: DraftZoneEntry['createComment']
 ) => boolean
 
+export function createDiffCommentDraftZoneEntry(
+  editor: monacoEditor.ICodeEditor,
+  accessor: monacoEditor.IViewZoneChangeAccessor,
+  draft: DraftZoneEntry['draft'],
+  initialBody: string,
+  createComment: DraftZoneEntry['createComment']
+): DraftZoneEntry {
+  const dom = document.createElement('div')
+  dom.className = 'orca-diff-comment-inline'
+  const marginDom = document.createElement('div')
+  marginDom.className = 'orca-diff-comment-draft-margin'
+  const disposeDomMouseDownStopper = installDiffCommentZoneMouseDownStopper(dom)
+  const disposeMarginMouseDownStopper = installDiffCommentZoneMouseDownStopper(marginDom)
+  const root = createRoot(dom)
+  let didFocus = false
+  const delegate: monacoEditor.IViewZone = {
+    afterLineNumber: draft.lineNumber,
+    heightInPx: DRAFT_ZONE_DEFAULT_HEIGHT,
+    domNode: dom,
+    marginDomNode: marginDom,
+    suppressMouseDown: false,
+    onDomNodeTop: () => {
+      if (didFocus) {
+        return
+      }
+      const textarea = dom.querySelector<HTMLTextAreaElement>('textarea')
+      if (!textarea) {
+        return
+      }
+      didFocus = true
+      textarea.focus()
+    }
+  }
+  const zoneId = accessor.addZone(delegate)
+  return {
+    editor,
+    zoneId,
+    domNode: dom,
+    marginDomNode: marginDom,
+    delegate,
+    root,
+    draft,
+    body: initialBody,
+    createComment,
+    submitting: false,
+    disposeMouseDownStopper: () => {
+      disposeDomMouseDownStopper()
+      disposeMarginMouseDownStopper()
+    }
+  }
+}
+
 export function snapshotDiffCommentDraft(entry: DraftZoneEntry): CarriedDiffCommentDraft {
   return { draft: entry.draft, body: entry.body, createComment: entry.createComment }
+}
+
+export function teardownDiffCommentDraftZone(entry: DraftZoneEntry, focusEditor: boolean): void {
+  if (entry.editor.getModel()) {
+    entry.editor.changeViewZones((accessor) => accessor.removeZone(entry.zoneId))
+  }
+  entry.disposeMouseDownStopper()
+  queueMicrotask(() => entry.root.unmount())
+  if (focusEditor) {
+    entry.editor.focus()
+  }
 }
 
 export type RestoreDiffCommentDraft = (
