@@ -22,6 +22,7 @@ import {
 } from '../external-conversations/local-connector-replies'
 import type { Binding, Transport } from './imessage-transport'
 import type { SelfRow } from './chat-db-reader'
+import { asLocalBridge } from '../external-conversations/external-conversation-local-bridge-watches'
 
 type Seam = Pick<
   ExternalConversationSeam,
@@ -113,7 +114,7 @@ export function createIMessageBridge(binding: Binding, deps: BridgeDeps) {
       pending = choice(item.prompt)
     }
   }
-  const release = seam.watch(deps.host(), watch)
+  const release = seam.watch(asLocalBridge(deps.host()), watch)
   const post = async (request: string | undefined, id: string, body: string) => {
     if (!current() || !seam.linkedChat(key, botId)) {
       return
