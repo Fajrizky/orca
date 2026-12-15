@@ -12,6 +12,7 @@ import {
 } from './structured-agent-session-usage-limit-chain'
 import type { UsageLimitAccountHolds } from './structured-agent-session-usage-limit-account-hold'
 import type { UsageLimitColdCuts } from './structured-agent-session-usage-limit-cold-cuts'
+export { subscribeUsageLimitSettings } from './structured-agent-session-usage-limit-pass'
 import {
   sendDueUsageLimitContinues,
   sendUsageLimitContinue,
@@ -77,35 +78,6 @@ export async function updateUsageLimitCancel(args: {
     }
     deps.publish(input.sessionId)
     onChanged?.(input.sessionId)
-  })
-}
-
-export function subscribeUsageLimitSettings(args: {
-  subscribe: ((listener: () => void) => () => void) | undefined
-  enabled: () => boolean
-  switchingOn: () => boolean
-  onEnabledChanged: () => void
-  onDisabled: () => void
-  onPublish: () => void
-  onMaybeAccountsChanged?: () => void
-}): (() => void) | undefined {
-  let prev = `${args.enabled()}:${args.switchingOn()}`
-  return args.subscribe?.(() => {
-    const enabled = args.enabled()
-    const switching = args.switchingOn()
-    const next = `${enabled}:${switching}`
-    if (next !== prev) {
-      if (prev.startsWith('true:') !== enabled) {
-        args.onEnabledChanged()
-      }
-      prev = next
-      if (!enabled || !switching) {
-        args.onDisabled()
-      }
-      args.onPublish()
-    } else {
-      args.onMaybeAccountsChanged?.()
-    }
   })
 }
 
@@ -179,6 +151,8 @@ export async function runUsageLimitContinueSweep(args: {
   inFlightSends?: Set<string>
   candidates: Iterable<string>
   scopedIds?: ReadonlySet<string>
+  publishAll?: boolean
+  resetHoldCaches?: boolean
   activeCut: (id: string, read: HostUsageLimitCut | null) => HostUsageLimitCut | null
   noteLimitReached?: (id: string, read: HostUsageLimitCut | null) => void
   noteLimitedCut: (id: string, read: HostUsageLimitCut | null) => void
@@ -192,10 +166,27 @@ export async function runUsageLimitContinueSweep(args: {
   movedProviders: ReadonlySet<string>
   discardedIds: readonly string[]
 }> {
-  const { deps, holds, cold, attempts, restarts, inFlightSends, candidates, scopedIds, activeCut } =
-    args
-  const { noteLimitReached, noteLimitedCut, continuable, eligible, publishScheduled } = args
-  holds.beginPass(deps.now())
+  const {
+    deps,
+    holds,
+    cold,
+    attempts,
+    restarts,
+    inFlightSends,
+    candidates,
+    scopedIds,
+    publishAll,
+    resetHoldCaches,
+    activeCut,
+    noteLimitReached,
+    noteLimitedCut,
+    continuable,
+    eligible,
+    publishScheduled
+  } = args
+  if (resetHoldCaches !== false) {
+    holds.beginPass(deps.now())
+  }
   const automatic = deps.accountSwitch?.begin(
     (id, cut) => holds.withSwitchReset(id, cut).resetFromSwitch === true,
     scopedIds,
@@ -287,9 +278,9 @@ export async function runUsageLimitContinueSweep(args: {
     movedAny: false,
     movedProviders: new Set<string>()
   }
-  await (scopedIds
-    ? Promise.resolve(scopedIds.forEach((id) => deps.sessions.has(id) && deps.publish(id)))
-    : publishScheduled())
+  await (publishAll || !scopedIds
+    ? publishScheduled()
+    : Promise.resolve(scopedIds.forEach((id) => deps.sessions.has(id) && deps.publish(id))))
   await sendDueUsageLimitContinues({
     due,
     deps,
