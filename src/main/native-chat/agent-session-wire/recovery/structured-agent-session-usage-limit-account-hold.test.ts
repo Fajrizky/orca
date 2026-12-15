@@ -445,13 +445,12 @@ it('immediate wake runs only for automatic switches or approved manual wakes, an
     shellEnvironmentRevision: () => 1,
     claudeLaunchEnv: () => ({})
   })
-  type Wake = { automatic?: boolean; approvedManual?: boolean }
-  const attribute = async (cut: typeof CUT, opts?: Wake) => {
+  const run = async (wake?: 'auto' | 'manual', cut: typeof CUT = limited) => {
     const holds = new UsageLimitAccountHolds(
       async () => openWork,
-      opts?.automatic ? () => true : undefined
+      () => wake === 'auto'
     )
-    if (opts?.approvedManual) {
+    if (wake === 'manual') {
       holds.approveManualWake('chat')
     }
     // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: attribution reads only these fields
@@ -475,66 +474,56 @@ it('immediate wake runs only for automatic switches or approved manual wakes, an
     await holds.attribute('chat', host, cut, SWITCHED)
     return holds
   }
-  const run = async (opts?: Wake) => {
-    const holds = await attribute(limited, opts)
-    return { holds, cut: holds.withSwitchReset('chat', limited) }
-  }
   let state = await run()
-  expect(state.holds.ready('chat', state.cut, SWITCHED)).toBe(false)
+  expect(state.ready('chat', limited, SWITCHED)).toBe(false)
 
-  expect(state.holds.verdict('chat', state.cut, SWITCHED).resetsAt).toBe(resetsAt)
-  expect(state.holds.ready('chat', state.cut, SWITCHED + 180_000)).toBe(false)
+  expect(state.verdict('chat', limited, SWITCHED).resetsAt).toBe(resetsAt)
+  expect(state.ready('chat', limited, SWITCHED + 180_000)).toBe(false)
 
-  state = await run({ automatic: true })
-  expect(state.holds.ready('chat', state.cut, SWITCHED)).toBe(true)
+  state = await run('auto')
+  expect(state.ready('chat', limited, SWITCHED)).toBe(true)
 
   // A pending switched chat cannot follow a manual pick after switching is disabled.
   floor = Infinity
-  const pending = await attribute(CUT, { automatic: true })
+  const pending = await run('auto', CUT)
   expect(pending.withSwitchReset('chat', CUT).resetsAt).toBeUndefined()
-  state = await run({ automatic: true })
-  expect(state.holds.verdict('chat', state.cut, SWITCHED).resetsAt).toBe(resetsAt)
-  expect(state.holds.ready('chat', state.cut, SWITCHED + 180_000)).toBe(false)
+  state = await run('auto')
+  expect(state.verdict('chat', limited, SWITCHED).resetsAt).toBe(resetsAt)
+  expect(state.ready('chat', limited, SWITCHED + 180_000)).toBe(false)
   floor = 0
-  state = await run({ approvedManual: true })
-  expect(state.holds.ready('chat', state.cut, SWITCHED)).toBe(true)
+  state = await run('manual')
+  expect(state.ready('chat', limited, SWITCHED)).toBe(true)
 
   // Paused target B: still usable when manually selected and approved.
   settings = { ...settings, pausedAccounts: { claude: ['acct-b'] } }
-  state = await run({ approvedManual: true })
-  expect(state.holds.ready('chat', state.cut, SWITCHED)).toBe(true)
+  state = await run('manual')
+  expect(state.ready('chat', limited, SWITCHED)).toBe(true)
 
   // Relaunched cut (fence 4 > cut fence 3) on A with usable B: ready immediately once approved.
   launchedFence = 4
-  state = await run({ approvedManual: true })
-  expect(state.holds.ready('chat', state.cut, SWITCHED)).toBe(true)
+  state = await run('manual')
+  expect(state.ready('chat', limited, SWITCHED)).toBe(true)
   launchedFence = 3
 
   // Known signed-out target B: no usable move, not ready before or after original reset.
   settings = {
     ...settings,
-    claudeManagedAccounts: [
-      { id: 'acct-a', email: 'work@example.test', lastAuthenticatedAt: ENDED - 10_000 },
-      {
-        id: 'acct-b',
-        email: 'personal@example.test',
-        lastAuthenticatedAt: ENDED - 10_000,
-        signedOutAt: ENDED - 5_000
-      }
-    ]
+    claudeManagedAccounts: accounts.claudeManagedAccounts.map((account) =>
+      account.id === 'acct-b' ? { ...account, signedOutAt: ENDED - 5_000 } : account
+    )
   }
-  state = await run({ approvedManual: true })
-  expect(state.holds.ready('chat', state.cut, SWITCHED + 60_000)).toBe(false)
-  expect(state.holds.ready('chat', state.cut, resetsAt + 60_000)).toBe(false)
+  state = await run('manual')
+  expect(state.ready('chat', limited, SWITCHED + 60_000)).toBe(false)
+  expect(state.ready('chat', limited, resetsAt + 60_000)).toBe(false)
 
   // Cooling-down target B: no usable move, not ready before or after original reset while cooling down.
   settings = {
     ...accounts,
     accountCooldowns: { claude: { 'acct-b': resetsAt + 3_600_000 } }
   }
-  state = await run({ approvedManual: true })
-  expect(state.holds.ready('chat', state.cut, SWITCHED + 60_000)).toBe(false)
-  expect(state.holds.ready('chat', state.cut, resetsAt + 60_000)).toBe(false)
+  state = await run('manual')
+  expect(state.ready('chat', limited, SWITCHED + 60_000)).toBe(false)
+  expect(state.ready('chat', limited, resetsAt + 60_000)).toBe(false)
 
   // Fresh cached spent reading on B: no usable move, not ready before or after original reset.
   settings = accounts
@@ -547,19 +536,19 @@ it('immediate wake runs only for automatic switches or approved manual wakes, an
     },
     []
   )
-  state = await run({ approvedManual: true })
-  expect(state.holds.ready('chat', state.cut, SWITCHED + 60_000)).toBe(false)
-  expect(state.holds.ready('chat', state.cut, resetsAt + 60_000)).toBe(false)
+  state = await run('manual')
+  expect(state.ready('chat', limited, SWITCHED + 60_000)).toBe(false)
+  expect(state.ready('chat', limited, resetsAt + 60_000)).toBe(false)
   cachedUsage = undefined
 
   // Open work on the cut's agent: no move.
   openWork = true
-  state = await run({ approvedManual: true })
-  expect(state.holds.ready('chat', state.cut, SWITCHED + 60_000)).toBe(false)
+  state = await run('manual')
+  expect(state.ready('chat', limited, SWITCHED + 60_000)).toBe(false)
   openWork = false
 
   // Switched back to A: no move.
   currentHome = HIT
-  state = await run({ approvedManual: true })
-  expect(state.holds.ready('chat', state.cut, SWITCHED + 60_000)).toBe(false)
+  state = await run('manual')
+  expect(state.ready('chat', limited, SWITCHED + 60_000)).toBe(false)
 })
