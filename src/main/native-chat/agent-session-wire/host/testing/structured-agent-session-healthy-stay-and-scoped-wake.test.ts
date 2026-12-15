@@ -279,10 +279,8 @@ it('wakes only held sessions on account changes and isolates a stuck provider sw
         expect(host.collaboratorsForTests().sessions.get(id)?.child?.phase).toBe('ready')
       }
     })
-    const healthyJournal = (await host.conversation(healthyId)).journal
     const claudeJournal = (await host.conversation(SESSION)).journal
     const codexJournal = (await host.conversation(codexId)).journal
-    const healthyReads = vi.spyOn(healthyJournal.reads, 'usageLimitCut')
 
     // Record a limit on Claude (whose switch hangs) and Codex (which should switch immediately).
     await appendUsageLimitedTurn(claudeJournal, {
@@ -310,11 +308,11 @@ it('wakes only held sessions on account changes and isolates a stuck provider sw
     expect(codexSwitches).toBe(1)
 
     // Account change and unrelated settings updates wake only held IDs; healthy session is never swept.
-    healthyReads.mockClear()
+    const reads = vi.spyOn(host.collaboratorsForTests().clientDelivery, 'readUsageLimitCut')
     notifyAccounts?.('codex')
     notifySettings?.({ theme: 'dark' })
-    await new Promise((r) => setTimeout(r, 40))
-    expect(healthyReads).not.toHaveBeenCalled()
+    await eventually(() => expect(reads).toHaveBeenCalledWith(codexId, true))
+    expect(reads).not.toHaveBeenCalledWith(healthyId, true)
     expect(codexSwitches).toBe(1)
 
     // An unscoped tick while Claude's switch is still in flight must not resolve Claude as 'stays'.
@@ -323,7 +321,7 @@ it('wakes only held sessions on account changes and isolates a stuck provider sw
     expect(host.usageLimitContinue.switchHoldsEnd(SESSION, claudeCut)).toBeTruthy()
 
     releaseClaudeSwitch.resolve()
-    healthyReads.mockRestore()
+    reads.mockRestore()
   } finally {
     await rig.dispose()
   }

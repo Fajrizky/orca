@@ -65,6 +65,26 @@ export function readBoundChildRewind(
   )
 }
 
+function childAccountTiming(context: StructuredAgentSessionAttachContext, sessionId: string) {
+  const adapters = context.deps.usageLimitAutoContinue?.automaticSwitchAdapters
+  if (!adapters?.size) {
+    return {}
+  }
+  const record = context.deps.store.getRecord(sessionId)
+  const adapter = record && adapters.get(record.provider)
+  if (!record || !adapter) {
+    return {}
+  }
+  const start = providerRelayReattached(sessionId)
+    ? record.lease.ownerProcess?.processStartTimeMs
+    : undefined
+  const manualSwitchFloor = manualSwitchFloorForChild(adapter)
+  return {
+    launchedAt: typeof start === 'number' && start > 0 ? start : context.now(),
+    ...(manualSwitchFloor === undefined ? {} : { manualSwitchFloor })
+  }
+}
+
 export async function publishAttachedChild(
   context: StructuredAgentSessionAttachContext,
   sessionId: string,
@@ -90,18 +110,6 @@ export async function publishAttachedChild(
   const accountHome = owner === 'acquired' ? bound.accountHome : current?.accountHome
   const accountKey = owner === 'acquired' ? bound.accountKey : current?.accountKey
   const startedFor = owner === 'acquired' ? input.startedFor : current?.startedFor
-  const record = owner === 'acquired' ? context.deps.store.getRecord(sessionId) : null
-  const reattachedStart =
-    owner === 'acquired' && providerRelayReattached(sessionId)
-      ? record?.lease.ownerProcess?.processStartTimeMs
-      : null
-  const launchedAt =
-    typeof reattachedStart === 'number' && reattachedStart > 0 ? reattachedStart : context.now()
-  const manualSwitchFloor = record
-    ? manualSwitchFloorForChild(
-        context.deps.usageLimitAutoContinue?.automaticSwitchAdapters?.get(record.provider)
-      )
-    : undefined
   const child =
     owner === 'acquired'
       ? {
@@ -111,8 +119,7 @@ export async function publishAttachedChild(
           catalogSource: attempt.catalogSource,
           heldSends: () => context.deps.adapter.heldSends?.(sessionId),
           exitObservation: eventSink.exitObservation,
-          launchedAt,
-          ...(manualSwitchFloor === undefined ? {} : { manualSwitchFloor }),
+          ...childAccountTiming(context, sessionId),
           ...(startedFor === undefined ? {} : { startedFor }),
           ...(permissionMode === undefined ? {} : { permissionMode }),
           ...(accountHome === undefined ? {} : { accountHome }),
