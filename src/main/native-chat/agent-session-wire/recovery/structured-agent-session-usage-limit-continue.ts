@@ -21,6 +21,7 @@ import {
 } from '../../../telemetry/automatic-account-switch-limit-telemetry'
 import { UsageLimitProviderTracker } from './structured-agent-session-usage-limit-providers'
 import { UsageLimitAccountHolds } from './structured-agent-session-usage-limit-account-hold'
+import { wakeMovedUsageLimitSessions } from './structured-agent-session-usage-limit-account-cache'
 import { UsageLimitColdCuts } from './structured-agent-session-usage-limit-cold-cuts'
 import { isSignedOutContinueAllowed } from '../../../providers/accounts/automatic-switch-onward'
 import type {
@@ -45,7 +46,8 @@ export class StructuredAgentSessionUsageLimitContinue {
   private stopSettings: (() => void) | undefined
   private stopAccounts?: () => void
   private running = false
-  private activePass: Promise<void> | undefined
+  private activePass: Promise<boolean> | undefined
+  private waitingWakes = 0
   private rerun = false
   private discardReruns = 0
   private disposed = false
@@ -132,18 +134,15 @@ export class StructuredAgentSessionUsageLimitContinue {
       return
     }
     this.pendingHoldIds.add(sessionId)
-    if (this.holdWakeScheduled) {
-      return
+    if (!this.holdWakeScheduled) {
+      this.holdWakeScheduled = true
+      queueMicrotask(() => {
+        this.holdWakeScheduled = false
+        if (this.waitingWakes === 0) {
+          void this.flushPending()
+        }
+      })
     }
-    this.holdWakeScheduled = true
-    queueMicrotask(() => {
-      this.holdWakeScheduled = false
-      if (!this.disposed && !this.running && this.pendingHoldIds.size > 0) {
-        const next = new Set(this.pendingHoldIds)
-        this.pendingHoldIds.clear()
-        void this.runPass(next)
-      }
-    })
   }
 
   private noteLimitReached = (id: string, read: HostUsageLimitCut | null): void => {
@@ -195,14 +194,13 @@ export class StructuredAgentSessionUsageLimitContinue {
 
   isSessionCachedOrLoaded = (id: string): boolean => this.deps.sessions.has(id) || this.cold.has(id)
 
+  private core = () => [this.deps, this.cold, this.holds, this.attempts] as const
+
   readCleanupUsageLimitWait = (id: string, options?: { signal?: AbortSignal }) =>
     readCleanupUsageLimitWaitForController(
       id,
       options,
-      this.deps,
-      this.cold,
-      this.holds,
-      this.attempts,
+      ...this.core(),
       this.readState,
       this.eligible
     )
@@ -215,15 +213,7 @@ export class StructuredAgentSessionUsageLimitContinue {
 
   /** See usageLimitCutDisposition; the cut read as the journal stands now. */
   disposition = (id: string, turnItemId: string): Promise<UsageLimitCutDisposition> =>
-    readUsageLimitCutDispositionForController(
-      id,
-      turnItemId,
-      this.deps,
-      this.cold,
-      this.holds,
-      this.attempts,
-      this.enabled
-    )
+    readUsageLimitCutDispositionForController(id, turnItemId, ...this.core(), this.enabled)
 
   private eligible = (id: string, cut: HostUsageLimitCut): cut is Cut =>
     this.continuable(id, cut) && this.holds.schedulable(id, cut, this.deps.now())
@@ -250,77 +240,86 @@ export class StructuredAgentSessionUsageLimitContinue {
   resume = (input: { sessionId: string; turnItemId: string; resetsAt: number }): Promise<void> =>
     this.updateCancel(input, this.deps.host.store.clearUsageLimitContinueCancel, true)
 
-  tick = (): Promise<void> => this.runPass()
+  tick = (): Promise<void> => this.runPass().then(() => undefined)
 
   /** Narrow entry point for manual account-switch handlers: wakes only the named usage-limited
    *  chats after the user approves moving them to the new usable account. */
-  wakeMovedSessions = async (sessionIds: readonly string[]): Promise<readonly string[]> => {
-    const ids = new Set(sessionIds.filter((id) => id.length > 0))
-    if (this.disposed || ids.size === 0) {
-      return []
-    }
-    while (this.running && this.activePass) {
-      await this.activePass
-    }
-    if (this.disposed) {
-      return []
-    }
-    ids.forEach((id) => this.holds.approveManualWake(id))
-    const continued = new Set<string>()
-    await this.runPass(ids, continued)
-    return [...ids].filter((id) => continued.has(id))
-  }
+  wakeMovedSessions = (sessionIds: readonly string[]): Promise<readonly string[]> =>
+    wakeMovedUsageLimitSessions({
+      ...this.sweepBase(),
+      sessionIds,
+      isDisposed: () => this.disposed,
+      activePass: () => this.activePass,
+      runScopedPass: (ids, continued) => this.runPass(ids, continued, false),
+      setWaiting: (delta) => {
+        this.waitingWakes += delta
+        if (delta < 0 && this.waitingWakes === 0) {
+          void this.flushPending()
+        }
+      }
+    })
 
-  private async runPass(scopedIds?: ReadonlySet<string>, continued?: Set<string>): Promise<void> {
+  private async runPass(
+    scopedIds?: ReadonlySet<string>,
+    continued?: Set<string>,
+    chainFollowUp = true
+  ): Promise<boolean> {
     if (this.disposed || this.running) {
       this.rerun ||= !this.disposed && !scopedIds
-      return
+      return false
     }
     this.running = true
-    this.activePass = this.executePass(scopedIds, continued)
-    await this.activePass
-    if (!this.disposed && this.rerun) {
+    const pass = (async () => {
+      try {
+        const visible = scopedIds ? null : openUsageLimitChats(this.deps.host.store)
+        if (visible) {
+          this.retainShown(visible)
+          await this.cold.readUnread(visible)
+        }
+        const { movedAny, discardedAttribution } = await runUsageLimitContinueSweep({
+          ...this.sweepBase(),
+          candidates: scopedIds ?? visible ?? [],
+          scopedIds,
+          onContinued: continued ? (id) => continued.add(id) : undefined
+        })
+        const rerunForDiscard = discardedAttribution && this.discardReruns < 2
+        this.discardReruns = rerunForDiscard ? this.discardReruns + 1 : 0
+        if (chainFollowUp && (movedAny || rerunForDiscard)) {
+          void (scopedIds
+            ? scopedIds.forEach((id) => this.pendingHoldIds.add(id))
+            : (this.rerun = true))
+        }
+        return discardedAttribution
+      } catch (error) {
+        this.warn(
+          scopedIds ? 'usage-limit held-chat sweep failed' : 'usage-limit continue sweep failed',
+          error
+        )
+        return false
+      } finally {
+        this.running = false
+        this.activePass = undefined
+      }
+    })()
+    this.activePass = pass
+    const discarded = await pass
+    if (chainFollowUp && this.waitingWakes === 0) {
+      await this.flushPending()
+    }
+    return discarded
+  }
+
+  private async flushPending(): Promise<void> {
+    if (this.disposed || this.running) {
+      return
+    }
+    if (this.rerun) {
       this.rerun = false
       await this.tick()
-    } else if (!this.disposed && this.pendingHoldIds.size > 0) {
+    } else if (this.pendingHoldIds.size > 0) {
       const next = new Set(this.pendingHoldIds)
       this.pendingHoldIds.clear()
       await this.runPass(next)
-    }
-  }
-
-  private async executePass(
-    scopedIds?: ReadonlySet<string>,
-    continued?: Set<string>
-  ): Promise<void> {
-    try {
-      const visible = scopedIds ? null : openUsageLimitChats(this.deps.host.store)
-      if (visible) {
-        this.retainShown(visible)
-      }
-      const candidates = visible ?? [...(scopedIds ?? [])]
-      await this.cold.readUnread(candidates)
-      const { movedAny, discardedAttribution } = await runUsageLimitContinueSweep({
-        ...this.sweepBase(),
-        candidates,
-        scopedIds,
-        onContinued: continued ? (id) => continued.add(id) : undefined
-      })
-      const rerunForDiscard = discardedAttribution && this.discardReruns < 2
-      this.discardReruns = rerunForDiscard ? this.discardReruns + 1 : 0
-      if (movedAny || rerunForDiscard) {
-        void (scopedIds
-          ? scopedIds.forEach((id) => this.pendingHoldIds.add(id))
-          : (this.rerun = true))
-      }
-    } catch (error) {
-      this.warn(
-        scopedIds ? 'usage-limit held-chat sweep failed' : 'usage-limit continue sweep failed',
-        error
-      )
-    } finally {
-      this.running = false
-      this.activePass = undefined
     }
   }
 
