@@ -112,7 +112,8 @@ export function createHostAutomaticSwitchAdapters(
     return {
       provider,
       label,
-      canFollow: async (cut, current) => {
+      historyTarget: () => hostSelectionId(provider, deps.settings()),
+      canFollow: async (cut, current, timeoutMs) => {
         const target = hostSelectionId(provider, deps.settings())
         const { canFollowManagedAccount } =
           await import('../../../providers/accounts/account-recovery-history')
@@ -122,7 +123,8 @@ export function createHostAutomaticSwitchAdapters(
           () => current() && hostSelectionId(provider, deps.settings()) === target,
           transcript,
           launchEnv(),
-          () => deps.hostLaunchHome(provider)
+          () => deps.hostLaunchHome(provider),
+          timeoutMs
         )
       },
       after: () => automaticAccountSwitchAfter(deps.settings(), provider),

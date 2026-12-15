@@ -328,16 +328,29 @@ it('wakes only held sessions on account changes and isolates a stuck provider sw
   }
 })
 
-it('continues only the sibling that can open its history on the selected account', async () => {
+it('keeps missing history out of usage and send admission while slow siblings resolve independently', async () => {
+  let seeded = false
   let account = 'a'
   const sibling = 'session-readable'
+  const missing = [SESSION, 'session-missing']
+  const stalled = Array.from({ length: 5 }, (_, i) => `stalled-${i}`)
+  const release = Promise.withResolvers<void>()
+  let now = NOW + 10
+  const lookups: string[] = []
+  let requests = 0
   const adapter: AutomaticSwitchAdapter = {
     provider: 'claude',
     label: 'Claude',
     after: () => 0,
     idle: () => true,
     stateKey: () => account,
-    canFollow: async (entry, current) => current() && account === 'b' && entry.id === sibling,
+    canFollow: async (entry, current) => {
+      lookups.push(entry.id)
+      if (stalled.includes(entry.id)) {
+        await release.promise
+      }
+      return current() && (entry.id === sibling || (account === 'c' && missing.includes(entry.id)))
+    },
     switch: async ({ cuts, commitAtCut }) => {
       const first = cuts[0]
       if (!first || account !== 'a') {
@@ -355,38 +368,51 @@ it('continues only the sibling that can open its history on the selected account
     attach: { accountHome: claudeHome('a') },
     acquiredAccountHome: () => claudeHome(account),
     hostDeps: { launchAccountHome: async () => claudeHome(account) },
-    now: () => NOW + 10,
+    now: () => now,
     usageLimitAutoContinue: {
       isEnabled: () => true,
-      isAccountSwitchingEnabled: () => true,
+      isAccountSwitchingEnabled: () => seeded,
       isAutomaticAccountSwitchingOn: () => true,
       isWorkspaceAsleep: () => false,
       subscribe: () => () => {},
       accountWitness: () => account,
+      accountUsage: async () => ({
+        scope: account,
+        account: {
+          key: account,
+          read: () => null,
+          refresh: () => {
+            requests++
+            return true
+          }
+        }
+      }),
       usableStartAccount: () => ({ label: account }),
       automaticSwitchAdapters: new Map([['claude', adapter]])
     }
   })
   try {
     const { host, store } = rig
-    expect(
-      await host.attach(
-        QUEUED_RIG_CALLER,
-        hostTestAttachParams(null, {
-          provider: 'claude',
-          agent: 'claude',
-          providerHandle: { kind: 'claude', sessionId: 'thread-readable', leafUuid: null },
-          accountHome: claudeHome('a'),
-          envelope: {
-            sessionId: sibling,
-            clientOperationId: hostTestOperationId(),
-            expectedRuntimeFence: null,
-            payloadFingerprint: ''
-          }
-        })
-      )
-    ).toMatchObject({ ok: true })
-    for (const id of [SESSION, sibling]) {
+    for (const id of [...missing.slice(1), ...stalled, sibling]) {
+      expect(
+        await host.attach(
+          QUEUED_RIG_CALLER,
+          hostTestAttachParams(null, {
+            provider: 'claude',
+            agent: 'claude',
+            providerHandle: { kind: 'claude', sessionId: `thread-${id}`, leafUuid: null },
+            accountHome: claudeHome('a'),
+            envelope: {
+              sessionId: id,
+              clientOperationId: hostTestOperationId(),
+              expectedRuntimeFence: null,
+              payloadFingerprint: ''
+            }
+          })
+        )
+      ).toMatchObject({ ok: true })
+    }
+    for (const id of [...missing, ...stalled, sibling]) {
       await host.setSessionTabVisibility(id, true)
       await eventually(() =>
         expect(host.collaboratorsForTests().sessions.get(id)?.child?.phase).toBe('ready')
@@ -396,6 +422,7 @@ it('continues only the sibling that can open its history on the selected account
         fence: store.getRecord(id)!.lease.runtimeFence
       })
     }
+    seeded = true
     const child = host.collaboratorsForTests().sessions.get(SESSION)?.child
     await host.usageLimitContinue.tick()
     await host.usageLimitContinue.tick()
@@ -405,6 +432,27 @@ it('continues only the sibling that can open its history on the selected account
     )
     expect(host.collaboratorsForTests().sessions.get(SESSION)?.child).toBe(child)
     expect(store.getRecord(SESSION)?.launchedAccount?.accountHome).toEqual(claudeHome('a'))
+    const cancelled = stalled[0]!
+    const cut = await (await host.conversation(cancelled)).journal.reads.usageLimitCut()
+    await host.usageLimitContinue.cancel({
+      sessionId: cancelled,
+      turnItemId: cut!.turnItemId,
+      resetsAt: RESET
+    })
+    release.resolve()
+    for (const elapsed of [20_000, 40_000, 150_000, 180_000]) {
+      now = NOW + elapsed
+      await host.usageLimitContinue.tick()
+    }
+    expect(requests).toBe(0)
+    expect(lookups.filter((id) => missing.includes(id)).sort()).toEqual([...missing].sort())
+    expect(rig.dispatch.mock.calls.map(([call]) => call.sessionId)).toEqual([sibling])
+    const cancelledJournal = await readTestJournalSnapshot(
+      (await host.conversation(cancelled)).journal
+    )
+    expect(
+      cancelledJournal.items.some(({ body }) => body.kind === 'status' && body.tone === 'notice')
+    ).toBe(false)
     const snapshot = await readTestJournalSnapshot((await host.conversation(SESSION)).journal)
     expect(
       snapshot.items
@@ -413,7 +461,18 @@ it('continues only the sibling that can open its history on the selected account
     ).toEqual([
       "Claude is out of usage, but this chat can't continue on another account. Start a new chat to use one."
     ])
+    account = 'c'
+    await host.usageLimitContinue.tick()
+    await eventually(() => expect(lookups.filter((id) => missing.includes(id))).toHaveLength(4))
+    now += 150_000
+    await host.usageLimitContinue.tick()
+    await eventually(() =>
+      expect(rig.dispatch.mock.calls.map(([call]) => call.sessionId).sort()).toEqual(
+        [sibling, ...missing].sort()
+      )
+    )
   } finally {
+    release.resolve()
     await rig.dispose()
   }
 })

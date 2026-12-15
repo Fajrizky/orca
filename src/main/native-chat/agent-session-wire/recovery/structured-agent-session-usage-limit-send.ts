@@ -1,5 +1,4 @@
 import type { UsageLimitSweepDeps } from './structured-agent-session-host-background'
-import { usageLimitAttributionBindingHolds } from './structured-agent-session-usage-limit-relaunch'
 import type { UsageLimitContinueDeps } from './structured-agent-session-usage-limit-continue-deps'
 import { AgentSessionPreDispatchError } from '../operations/structured-agent-session-operation-settlement'
 import {
@@ -12,7 +11,6 @@ import type { UsageLimitAccountHolds } from './structured-agent-session-usage-li
 import type { UsageLimitColdCuts } from './structured-agent-session-usage-limit-cold-cuts'
 import { usageLimitContinueMutation } from './structured-agent-session-usage-limit-continue-message'
 import {
-  cancelsCut,
   activeUsageLimitCut,
   type UsageLimitContinueAttempt
 } from './structured-agent-session-usage-limit-disposition'
@@ -81,27 +79,17 @@ export async function sendUsageLimitContinue(args: {
     }
     return
   }
+  if (
+    deps.accountSwitch &&
+    holds.movedForCut(id, cut) &&
+    !deps.accountSwitch.history.admit(id, cut)
+  ) {
+    return
+  }
   // The reading is live: one that arrived during earlier sends holds this one.
   if (!holds.ready(id, cut, deps.now())) {
     deps.publish(id)
     return
-  }
-  const record = deps.host.store.getRecord(id)
-  if (record && deps.accountSwitch && holds.movedForCut(id, cut)) {
-    const original = cut.resetFromSwitch ? { ...cut, resetsAt: undefined } : cut
-    const current = () =>
-      usageLimitAttributionBindingHolds(id, deps.host, binding) &&
-      eligible(id, cut) &&
-      !cancelsCut(deps.host.store.getRecord(id)?.usageLimitContinueCancel, cut)
-    if (
-      !(await deps.accountSwitch.canFollow(
-        { id, record, cut: original, home: record.accountHome },
-        current
-      ))
-    ) {
-      await onTerminalFailure?.('superseded')
-      return
-    }
   }
   const at = deps.now()
   const { runtimeFence, launchFence } = binding
@@ -223,4 +211,27 @@ export async function sendDueUsageLimitContinues(args: {
       })
     )
   )
+}
+
+export function sendSwitchedUsageLimitContinue(args: {
+  deps: UsageLimitSweepDeps
+  holds: UsageLimitAccountHolds
+  cold: UsageLimitColdCuts
+  attempts: Map<string, UsageLimitTrackedAttempt>
+  eligible: (id: string, cut: HostUsageLimitCut) => cut is UsageLimitContinueSendCut
+  id: string
+  cut: UsageLimitContinueSendCut
+  onContinued?: (id: string) => void
+}): Promise<void> {
+  const { deps, holds, id, cut, onContinued } = args
+  const switchCut = cut.resetFromSwitch ? { turnItemId: cut.turnItemId } : cut
+  return sendUsageLimitContinue({
+    ...args,
+    onAccepted: () => {
+      deps.accountSwitch?.confirmContinued(id, switchCut)
+      holds.clearManualWake(id)
+      onContinued?.(id)
+    },
+    onTerminalFailure: (r) => deps.accountSwitch?.failSwitched(id, switchCut, r)
+  })
 }

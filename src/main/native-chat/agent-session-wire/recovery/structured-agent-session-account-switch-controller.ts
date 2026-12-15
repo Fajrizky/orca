@@ -1,4 +1,3 @@
-import { mapWithConcurrency } from '../../../../shared/concurrency/map-with-concurrency'
 import { isDeepStrictEqual } from 'node:util'
 import type { StructuredAgentSessionMutationContext } from '../operations/structured-agent-session-mutation-context'
 import type { StructuredAgentSessionHost } from '../host/structured-agent-session-host'
@@ -47,7 +46,7 @@ export function createAccountSwitchController(
   const deferredByAdapter = new Map<AutomaticSwitchAdapter, Set<string>>()
   const notes = createAutomaticSwitchNoteWriter(host, (id) => isUsageLimitChatOpen(store, id), warn)
   const verdicts = createAccountSwitchVerdicts(context, reobserveTurnEnd, warn, readLoadedCut)
-  const canFollow = createHistoryCheck(auto, notes)
+  const history = createHistoryCheck(context.deps, notes, verdicts, context.now, warn)
   const begin = (
     isMovedBySwitch: (id: string, cut: HostUsageLimitCut) => boolean,
     scopedSessionIds?: ReadonlySet<string>,
@@ -237,20 +236,10 @@ export function createAccountSwitchController(
                 adapters.forEach((reg, key) => reg === adapter && movedProviders.add(key))
               }
               skipped.delete(provider)
+              record(moved)
               if (adapter.canFollow) {
-                const allowed = await mapWithConcurrency(movedList, 4, (c) =>
-                  canFollow(c, () => canNote(c))
-                )
-                const handled = movedList.filter((c, i) => allowed[i] && canNote(c))
-                record(handled.length ? { ...moved, handled } : undefined)
-                if (!handled.length) {
-                  return
-                }
-                moved.handled = handled
-              } else {
-                record(moved)
-              }
-              if (active() && (moved.skippedReasons?.length || moved.movedFrom)) {
+                history.selected(moved, movedList, adapter, canNote, onDeferredWake)
+              } else if (active() && (moved.skippedReasons?.length || moved.movedFrom)) {
                 await notes.writeResult(moved, adapter.label, canNote)
               }
             } else {
@@ -295,10 +284,15 @@ export function createAccountSwitchController(
   }
   return {
     ...verdicts,
-    canFollow,
+    history,
+    retain: (shown: ReadonlySet<string>) => {
+      verdicts.retain(shown)
+      history.retain(shown)
+    },
 
     clear: () => {
       deferredByAdapter.clear()
+      history.clear()
       skipped.clear()
       verdicts.clear()
     },

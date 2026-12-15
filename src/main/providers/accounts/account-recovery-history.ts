@@ -131,7 +131,8 @@ export async function canFollowManagedAccount(
   current: () => boolean,
   transcript: RecoveryTranscriptReader,
   env: NodeJS.ProcessEnv,
-  targetHome: () => Promise<AgentSessionAccountHome | null>
+  targetHome: () => Promise<AgentSessionAccountHome | null>,
+  timeoutMs = SWITCH_LOCAL_OP_TIMEOUT_MS
 ): Promise<boolean> {
   let expired = false
   const assertCurrent = () => {
@@ -159,7 +160,7 @@ export async function canFollowManagedAccount(
   }
   const result = await withTimeoutResult(
     check().catch(() => false),
-    SWITCH_LOCAL_OP_TIMEOUT_MS
+    timeoutMs
   )
   expired = true
   return result.ok && result.value && current()
