@@ -45,6 +45,7 @@ export class StructuredAgentSessionUsageLimitContinue {
   private stopSettings: (() => void) | undefined
   private stopAccounts?: () => void
   private running = false
+  private activePass: Promise<void> | undefined
   private rerun = false
   private discardReruns = 0
   private disposed = false
@@ -112,7 +113,6 @@ export class StructuredAgentSessionUsageLimitContinue {
     this.deps.host.usageLimitAutoContinue?.isAutomaticAccountSwitchingOn?.() === true
   private activeCut = (id: string, read: HostUsageLimitCut | null) =>
     activeUsageLimitCut(this.deps.host.store.getRecord(id), read)
-
   private publishScheduled = (): Promise<void> =>
     publishScheduledUsageLimits(this.deps, this.cold, this.activeCut)
 
@@ -122,14 +122,9 @@ export class StructuredAgentSessionUsageLimitContinue {
     this.stopSettings?.()
     this.stopAccounts?.()
     this.pendingHoldIds.clear()
-    ;[
-      this.limitedProviders,
-      this.limitReached,
-      this.cold,
-      this.attempts,
-      this.holds,
-      this.deps.accountSwitch
-    ].forEach((c) => c?.clear())
+    const rest = [this.limitedProviders, this.limitReached, this.cold, this.attempts, this.holds]
+    rest.forEach((c) => c.clear())
+    this.deps.accountSwitch?.clear()
   }
 
   private wakeForHold(sessionId: string): void {
@@ -137,27 +132,22 @@ export class StructuredAgentSessionUsageLimitContinue {
       return
     }
     this.pendingHoldIds.add(sessionId)
-    if (!this.holdWakeScheduled) {
-      this.holdWakeScheduled = true
-      queueMicrotask(() => {
-        this.holdWakeScheduled = false
-        if (!this.disposed && !this.running && this.pendingHoldIds.size > 0) {
-          const next = new Set(this.pendingHoldIds)
-          this.pendingHoldIds.clear()
-          void this.runPass(next)
-        }
-      })
+    if (this.holdWakeScheduled) {
+      return
     }
+    this.holdWakeScheduled = true
+    queueMicrotask(() => {
+      this.holdWakeScheduled = false
+      if (!this.disposed && !this.running && this.pendingHoldIds.size > 0) {
+        const next = new Set(this.pendingHoldIds)
+        this.pendingHoldIds.clear()
+        void this.runPass(next)
+      }
+    })
   }
 
   private noteLimitReached = (id: string, read: HostUsageLimitCut | null): void => {
-    if (
-      !this.disposed &&
-      read &&
-      !read.signedOut &&
-      read.turnEndedAt !== undefined &&
-      read.turnEndedAt >= this.startedAt
-    ) {
+    if (!this.disposed && read && !read.signedOut && (read.turnEndedAt ?? -1) >= this.startedAt) {
       noteChatUsageLimitReached(
         this.limitReached,
         id,
@@ -183,12 +173,13 @@ export class StructuredAgentSessionUsageLimitContinue {
 
   /** Drops what the sweep keeps for chats no longer open. */
   private retainShown(visible: readonly string[]): void {
+    const retainables = [this.limitedProviders, this.cold, this.holds, this.deps.accountSwitch]
     this.shown = retainUsageLimitShown({
       visible,
       prevShown: this.shown,
       told: this.told,
       attempts: this.attempts,
-      retainables: [this.limitedProviders, this.cold, this.holds, this.deps.accountSwitch]
+      retainables
     })
   }
 
@@ -199,14 +190,7 @@ export class StructuredAgentSessionUsageLimitContinue {
     const active = this.activeCut(id, read)
     this.noteLimitReached(id, active)
     this.noteLimitedCut(id, active?.signedOut ? null : active)
-    return resolveUsageLimitReadState({
-      deps: this.deps,
-      holds: this.holds,
-      attempts: this.attempts,
-      id,
-      active,
-      eligible: this.eligible
-    })
+    return resolveUsageLimitReadState({ ...this.sweepBase(), id, active })
   }
 
   isSessionCachedOrLoaded = (id: string): boolean => this.deps.sessions.has(id) || this.cold.has(id)
@@ -253,16 +237,7 @@ export class StructuredAgentSessionUsageLimitContinue {
     input: { sessionId: string; turnItemId: string; resetsAt: number },
     write: (id: string, cut: { turnItemId: string; resetsAt: number }) => Promise<unknown>,
     allowSwitch = false
-  ): Promise<void> =>
-    updateUsageLimitCancel({
-      deps: this.deps,
-      holds: this.holds,
-      cold: this.cold,
-      activeCut: this.activeCut,
-      input,
-      write,
-      allowSwitch
-    })
+  ): Promise<void> => updateUsageLimitCancel({ ...this.sweepBase(), input, write, allowSwitch })
 
   cancel = (input: { sessionId: string; turnItemId: string; resetsAt: number }): Promise<void> => {
     const key = JSON.stringify([input.sessionId, identity(input)])
@@ -277,40 +252,66 @@ export class StructuredAgentSessionUsageLimitContinue {
 
   tick = (): Promise<void> => this.runPass()
 
-  private async runPass(scopedIds?: ReadonlySet<string>): Promise<void> {
+  /** Narrow entry point for manual account-switch handlers: wakes only the named usage-limited
+   *  chats after the user approves moving them to the new usable account. */
+  wakeMovedSessions = async (sessionIds: readonly string[]): Promise<readonly string[]> => {
+    const ids = new Set(sessionIds.filter((id) => id.length > 0))
+    if (this.disposed || ids.size === 0) {
+      return []
+    }
+    while (this.running && this.activePass) {
+      await this.activePass
+    }
+    if (this.disposed) {
+      return []
+    }
+    ids.forEach((id) => this.holds.approveManualWake(id))
+    const continued = new Set<string>()
+    await this.runPass(ids, continued)
+    return [...ids].filter((id) => continued.has(id))
+  }
+
+  private async runPass(scopedIds?: ReadonlySet<string>, continued?: Set<string>): Promise<void> {
     if (this.disposed || this.running) {
       this.rerun ||= !this.disposed && !scopedIds
       return
     }
     this.running = true
+    this.activePass = this.executePass(scopedIds, continued)
+    await this.activePass
+    if (!this.disposed && this.rerun) {
+      this.rerun = false
+      await this.tick()
+    } else if (!this.disposed && this.pendingHoldIds.size > 0) {
+      const next = new Set(this.pendingHoldIds)
+      this.pendingHoldIds.clear()
+      await this.runPass(next)
+    }
+  }
+
+  private async executePass(
+    scopedIds?: ReadonlySet<string>,
+    continued?: Set<string>
+  ): Promise<void> {
     try {
       const visible = scopedIds ? null : openUsageLimitChats(this.deps.host.store)
       if (visible) {
         this.retainShown(visible)
-        await this.cold.readUnread(visible)
       }
+      const candidates = visible ?? [...(scopedIds ?? [])]
+      await this.cold.readUnread(candidates)
       const { movedAny, discardedAttribution } = await runUsageLimitContinueSweep({
-        deps: this.deps,
-        holds: this.holds,
-        cold: this.cold,
-        attempts: this.attempts,
-        candidates: scopedIds ?? visible ?? [],
+        ...this.sweepBase(),
+        candidates,
         scopedIds,
-        activeCut: this.activeCut,
-        noteLimitReached: this.noteLimitReached,
-        noteLimitedCut: this.noteLimitedCut,
-        continuable: this.continuable,
-        eligible: this.eligible,
-        publishScheduled: this.publishScheduled
+        onContinued: continued ? (id) => continued.add(id) : undefined
       })
       const rerunForDiscard = discardedAttribution && this.discardReruns < 2
       this.discardReruns = rerunForDiscard ? this.discardReruns + 1 : 0
       if (movedAny || rerunForDiscard) {
-        if (scopedIds) {
-          scopedIds.forEach((id) => this.pendingHoldIds.add(id))
-        } else {
-          this.rerun = true
-        }
+        void (scopedIds
+          ? scopedIds.forEach((id) => this.pendingHoldIds.add(id))
+          : (this.rerun = true))
       }
     } catch (error) {
       this.warn(
@@ -319,14 +320,20 @@ export class StructuredAgentSessionUsageLimitContinue {
       )
     } finally {
       this.running = false
-      if (!this.disposed && this.rerun) {
-        this.rerun = false
-        void this.tick()
-      } else if (!this.disposed && this.pendingHoldIds.size > 0) {
-        const next = new Set(this.pendingHoldIds)
-        this.pendingHoldIds.clear()
-        void this.runPass(next)
-      }
+      this.activePass = undefined
     }
   }
+
+  private sweepBase = () => ({
+    deps: this.deps,
+    holds: this.holds,
+    cold: this.cold,
+    attempts: this.attempts,
+    activeCut: this.activeCut,
+    noteLimitReached: this.noteLimitReached,
+    noteLimitedCut: this.noteLimitedCut,
+    continuable: this.continuable,
+    eligible: this.eligible,
+    publishScheduled: this.publishScheduled
+  })
 }

@@ -145,20 +145,17 @@ export function sendSwitchedUsageLimitContinue(args: {
   eligible: (id: string, cut: HostUsageLimitCut) => cut is Cut
   id: string
   cut: Cut & { resetFromSwitch?: true }
+  onContinued?: (id: string) => void
 }): Promise<void> {
-  const { deps, holds, cold, attempts, eligible, id, cut } = args
+  const { deps, holds, id, cut, onContinued } = args
   const switchCut = cut.resetFromSwitch ? { turnItemId: cut.turnItemId } : cut
   return sendUsageLimitContinue({
-    deps,
-    holds,
-    cold,
-    attempts,
-    eligible,
-    id,
-    cut,
+    ...args,
     onAccepted: () => {
       const automatic = deps.accountSwitch?.wasSwitched(id, switchCut) === true
       deps.accountSwitch?.confirmContinued(id, switchCut)
+      holds.clearManualWake(id)
+      onContinued?.(id)
       const label = automatic ? undefined : holds.usableMoveLabel(id, cut)
       if (label) {
         void deps.accountSwitch?.noteMoved(id, cut.turnItemId, label)
@@ -183,21 +180,10 @@ export async function runUsageLimitContinueSweep(args: {
   continuable: (id: string, cut: HostUsageLimitCut) => boolean
   eligible: (id: string, cut: HostUsageLimitCut) => cut is Cut
   publishScheduled: () => Promise<void>
+  onContinued?: (id: string) => void
 }): Promise<{ movedAny: boolean; discardedAttribution: boolean }> {
-  const {
-    deps,
-    holds,
-    cold,
-    attempts,
-    candidates,
-    scopedIds,
-    activeCut,
-    noteLimitReached,
-    noteLimitedCut,
-    continuable,
-    eligible,
-    publishScheduled
-  } = args
+  const { deps, holds, cold, attempts, candidates, scopedIds, activeCut } = args
+  const { noteLimitReached, noteLimitedCut, continuable, eligible, publishScheduled } = args
   holds.beginPass(deps.now())
   const automatic = deps.accountSwitch?.begin(
     (id, cut) => holds.withSwitchReset(id, cut).resetFromSwitch === true,
@@ -223,6 +209,8 @@ export async function runUsageLimitContinueSweep(args: {
       if (!(await holds.attribute(id, deps.host, read, deps.now()))) {
         discardedAttribution = true
       }
+    } else {
+      holds.clearManualWake(id)
     }
     noteLimitedCut(id, read?.signedOut ? null : read)
     const cut = read && holds.withSwitchReset(id, read)
@@ -301,8 +289,7 @@ export async function runUsageLimitContinueSweep(args: {
   await sendDueUsageLimitContinues({
     due,
     deps,
-    send: (id, cut) =>
-      sendSwitchedUsageLimitContinue({ deps, holds, cold, attempts, eligible, id, cut })
+    send: (id, cut) => sendSwitchedUsageLimitContinue({ ...args, id, cut })
   })
   return { movedAny, discardedAttribution }
 }
