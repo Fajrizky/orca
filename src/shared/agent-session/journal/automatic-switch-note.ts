@@ -1,5 +1,3 @@
-import type { NativeChatMessage } from '../../native-chat/native-chat-types'
-import { isRootAgentJournalItem } from './agent-session-journal-producer'
 // Shared wording and identity for Orca's automatic-switch journal notes so main and renderer stay in sync.
 
 import { parseAgentJournalItemKey } from './agent-session-journal-item-key'
@@ -87,49 +85,4 @@ export function didLatestAutomaticSwitchMoveTo(
     }
   }
   return false
-}
-
-/** A receipt follows handover in the journal. Display the divider before the request it accepted. */
-export function placeAcceptedAccountMoves(
-  items: readonly AgentJournalRenderItem[],
-  messages: NativeChatMessage[]
-): boolean {
-  if (!items.some(automaticSwitchMovedTurnItemId)) {
-    return false
-  }
-  const dividers = new Map<string, string>()
-  const positions = new Map<string, AgentJournalRenderItem>()
-  let nextUser: AgentJournalRenderItem | undefined
-  for (let i = items.length - 1; i >= 0; i--) {
-    const item = items[i]!
-    const cut = automaticSwitchMovedTurnItemId(item)
-    if (cut) {
-      dividers.set(cut, item.itemId)
-      nextUser = undefined
-    } else if (
-      item.body.kind === 'message' &&
-      item.body.role === 'user' &&
-      isRootAgentJournalItem(item)
-    ) {
-      nextUser = item
-    } else if (nextUser) {
-      const divider = dividers.get(item.itemId)
-      if (divider) {
-        positions.set(divider, nextUser)
-      }
-    }
-  }
-  if (!positions.size) {
-    return false
-  }
-  for (const [index, message] of messages.entries()) {
-    const user = positions.get(message.id)
-    if (user) {
-      messages[index] = {
-        ...message,
-        journalPosition: { sequence: user.sequence, index: (user.sequenceIndex ?? 0) - 0.5 }
-      }
-    }
-  }
-  return true
 }
