@@ -28,7 +28,9 @@ export function nextCatalogSelection(
   prior?: CatalogSelection,
   automatic = false
 ): CatalogSelection | undefined {
-  let next = prior
+  const skipPreload = automatic && !shouldWarmAccountCatalog(updates, automatic)
+  // A metadata-only publication still needs its own preload decision.
+  let next = skipPreload ? { ...prior, skipPreload } : prior
   const update = (provider: Provider) => {
     const after = { ...before, ...updates }
     const host = catalogHost(after, provider)
@@ -41,7 +43,7 @@ export function nextCatalogSelection(
     const previous = prior?.[provider]
     next = {
       ...next,
-      skipPreload: automatic && !shouldWarmAccountCatalog(updates, automatic),
+      skipPreload,
       [provider]: {
         manual: (previous?.manual ?? 0) + Number(changed && !automatic),
         auth: (previous?.auth ?? 0) + Number(authChanged)
@@ -81,7 +83,6 @@ export function catalogInvalidationKey(
 // Settings that change which account or binary a new chat's agent runs under.
 const MODEL_CATALOG_ACCOUNT_SETTINGS = [
   'codexManagedAccounts',
-  'claudeManagedAccounts',
   'agentDefaultEnv',
   'agentCmdOverrides'
 ] as const
@@ -93,7 +94,8 @@ export function shouldWarmAccountCatalog(
   return (
     MODEL_CATALOG_ACCOUNT_SETTINGS.some((key) => key in updates) ||
     (!automaticAccountSelection &&
-      ('activeClaudeManagedAccountId' in updates ||
+      ('claudeManagedAccounts' in updates ||
+        'activeClaudeManagedAccountId' in updates ||
         'activeClaudeManagedAccountIdsByRuntime' in updates ||
         'activeCodexManagedAccountId' in updates ||
         'activeCodexManagedAccountIdsByRuntime' in updates))

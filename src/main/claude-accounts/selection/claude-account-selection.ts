@@ -32,7 +32,8 @@ import {
   type ClaudeSelectionOutcome
 } from './claude-account-selection-sync'
 import {
-  observedClaudeManagedLogin,
+  reconcileClaudeManagedLogin,
+  sameClaudeLoginIdentity,
   savedClaudeManagedAccountSummary
 } from './observed-claude-managed-login'
 
@@ -92,14 +93,14 @@ export class ClaudeAccountSelection {
     (outcome) => this.selectionApplied(outcome)
   )
 
-  list(): ClaudeRateLimitAccountsState {
+  list(automatic = false): ClaudeRateLimitAccountsState {
     this.pruneSelection()
     const settings = this.store.getSettings()
     const selection = normalizeClaudeRuntimeSelection(settings)
     const accounts = settings.claudeManagedAccounts
       .map((account): ClaudeManagedAccountSummary => {
         try {
-          return this.summarize(account)
+          return this.summarize(account, automatic)
         } catch (error) {
           console.warn('[claude-accounts] Could not read account folder:', error)
           return { ...this.savedSummary(account), needsSignIn: true }
@@ -126,30 +127,22 @@ export class ClaudeAccountSelection {
     }
   }
 
-  private summarize(account: ClaudeManagedAccount): ClaudeManagedAccountSummary {
-    let summary = this.savedSummary(account)
+  private summarize(
+    account: ClaudeManagedAccount,
+    automatic: boolean
+  ): ClaudeManagedAccountSummary {
+    const summary = this.savedSummary(account)
     if (account.managedAuthRuntime === 'wsl') {
       return savedWslClaudeAccountHome(account) ? summary : { ...summary, needsSignIn: true }
     }
     const home = this.runtimeAuth.router.accountHome(account.id)
     const login = readClaudeFolderLogin(claudeStateFile(home))
     if (login) {
-      const settings = this.store.getSettings()
-      const observed = observedClaudeManagedLogin(settings.claudeManagedAccounts, account, login)
-      if (observed) {
-        try {
-          this.saveSettings({ claudeManagedAccounts: observed })
-        } catch (error) {
-          console.warn('[claude-accounts] Could not save the observed login:', error)
-        }
-        // Settings can commit before a listener throws.
-        const saved = this.findAccount(account.id) ?? account
-        if (saved.email !== account.email || saved.organizationUuid !== account.organizationUuid) {
-          this.rateLimits.evictInactiveClaudeCache(account.id)
-        }
-        summary = this.savedSummary(saved)
+      const saved = reconcileClaudeManagedLogin(this.store, account, login, automatic)
+      if (!sameClaudeLoginIdentity(account, saved)) {
+        this.rateLimits.evictInactiveClaudeCache(account.id)
       }
-      return { ...summary, ...login, home }
+      return { ...(saved === account ? summary : this.savedSummary(saved)), ...login, home }
     }
     return this.runtimeAuth.router.coveredBySystemDefault(account.id)
       ? { ...summary, home, runsOnSystemDefault: true }
@@ -225,6 +218,7 @@ export class ClaudeAccountSelection {
     target?: ClaudeAccountSelectionTarget,
     beforeCommit?: () => void
   ): Promise<ClaudeRateLimitAccountsState> {
+    const automatic = beforeCommit !== undefined
     let effectiveTarget = target
     if (accountId !== null) {
       const account = this.requireAccount(accountId)
@@ -239,7 +233,7 @@ export class ClaudeAccountSelection {
       ) {
         throw new Error('That Claude account belongs to a different runtime.')
       }
-      const { needsSignIn, home, runsOnSystemDefault } = this.summarize(account)
+      const { needsSignIn, home, runsOnSystemDefault } = this.summarize(account, automatic)
       if (needsSignIn || (home && !runsOnSystemDefault && (await accountHoldsNoLogin(home)))) {
         throw new Error(CLAUDE_ACCOUNT_NEEDS_SIGN_IN_MESSAGE)
       }
@@ -261,15 +255,15 @@ export class ClaudeAccountSelection {
           effectiveTarget?.runtime === 'wsl' ? nextSelection.host : accountId,
         activeClaudeManagedAccountIdsByRuntime: nextSelection
       },
-      beforeCommit !== undefined
+      automatic
     )
     this.selectionApplied('moved')
     this.refreshUsage(
       outgoingAccountId ?? hostSystemDefaultUsageId('claude', effectiveTarget),
       effectiveTarget,
-      beforeCommit ? { skipFetch: true } : undefined
+      automatic ? { skipFetch: true } : undefined
     )
-    return this.list()
+    return this.list(automatic)
   }
 
   /** Usage failures must not undo account changes. */
