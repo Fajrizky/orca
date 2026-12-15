@@ -173,6 +173,11 @@ export class UsageLimitAccountHolds {
   movedForCut = (id: string, cut: HostUsageLimitCut & SwitchReset) =>
     this.selections.get(id)?.cut === switchFreeIdentity(cut)
 
+  hasAuthorizedSelection(id: string, cut: HostUsageLimitCut): boolean {
+    const selection = this.selections.get(id)
+    return selection?.at !== undefined && selection.cut === switchFreeIdentity(cut)
+  }
+
   moveBlocked = async (id: string, cut: HostUsageLimitCut): Promise<boolean> => {
     if (!this.movedForCut(id, cut)) {
       return false

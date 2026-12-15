@@ -328,7 +328,7 @@ it('wakes only held sessions on account changes and isolates a stuck provider sw
   }
 })
 
-it('keeps missing history out of usage and send admission while slow siblings resolve independently', async () => {
+it.each([false, true])('isolates missing history (manual pick %s)', async (manual) => {
   let seeded = false
   let account = 'a'
   const sibling = 'session-readable'
@@ -341,7 +341,7 @@ it('keeps missing history out of usage and send admission while slow siblings re
   const adapter: AutomaticSwitchAdapter = {
     provider: 'claude',
     label: 'Claude',
-    after: () => 0,
+    after: () => (manual && account === 'c' ? NOW + 180_000 : 0),
     idle: () => true,
     stateKey: () => account,
     canFollow: async (entry, current) => {
@@ -462,6 +462,16 @@ it('keeps missing history out of usage and send admission while slow siblings re
       "Claude is out of usage, but this chat can't continue on another account. Start a new chat to use one."
     ])
     account = 'c'
+    if (manual) {
+      const before = lookups.length
+      for (let i = 0; i < 12; i++) {
+        now += 10_000
+        await host.usageLimitContinue.tick()
+      }
+      expect(lookups).toHaveLength(before)
+      expect(requests).toBe(0)
+      expect(await host.usageLimitContinue.wakeMovedSessions(missing)).toEqual(missing)
+    }
     await host.usageLimitContinue.tick()
     await eventually(() => expect(lookups.filter((id) => missing.includes(id))).toHaveLength(4))
     now += 150_000

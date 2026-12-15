@@ -257,11 +257,8 @@ export async function runUsageLimitContinueSweep(args: {
       continue
     }
     if (!blocked && read && deps.accountSwitch && holds.movedForCut(id, read)) {
-      if (
-        !args.onContinued &&
-        !deps.accountSwitch.wasSwitched(id, read) &&
-        (read.resetsAt ?? Infinity) > now
-      ) {
+      if ((read.resetsAt ?? Infinity) > now && !holds.hasAuthorizedSelection(id, read)) {
+        await releaseNotContinued()
         continue
       }
       if (!deps.accountSwitch.history.admit(id, read, args.onDeferredSwitchWake)) {
