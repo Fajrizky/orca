@@ -1,3 +1,10 @@
+import {
+  codexCatalogInvalidationKey,
+  nextCodexCatalogSelection,
+  type CodexCatalogSelection
+} from '../../../../shared/settings/codex-catalog-selection'
+import { shouldWarmAccountCatalog } from '../../../providers/accounts/provider-account-catalog-warmup'
+import { createCodexAccountSettings } from '../../../codex-accounts/account-management/codex-account-settings-fixture'
 import { mkdtemp, rm, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -42,17 +49,20 @@ function modelRow(id: string, isDefault = false) {
 function createProbeHarness(options: {
   home: string
   now: () => number
+  onStart?: () => void
   onSession: (method: string, home: string) => unknown
 }) {
   const probe = createCodexModelCatalogProbe({
     now: options.now,
     resolveCommand: () => ({ command: 'codex', prefixArgs: [] }),
     resolveEnvironment: async () => ({}),
-    runSession: async (_invocation, body) =>
-      body({
+    runSession: async (_invocation, body) => {
+      options.onStart?.()
+      return body({
         request: async (method) => options.onSession(method, options.home),
         notify: () => {}
       })
+    }
   })
   return {
     probe,
@@ -414,4 +424,54 @@ describe('codex-model-catalog-probe offline bundled fallback handling', () => {
       expect(store.probeDue('codex-fp')).toBe(false)
     }
   )
+})
+
+it('starts no catalog session for an automatic host move while a live chat stays bound', async () => {
+  const home = await createTempCodexHome()
+  const calls: string[] = []
+  const { runInStore } = createProbeHarness({
+    home,
+    now: Date.now,
+    onStart: () => calls.push('start'),
+    onSession: (method) => {
+      calls.push(method)
+      if (method === 'account/read') {
+        return { account: { type: 'chatgpt', email: 'fixture@example.test', planType: 'pro' } }
+      }
+      if (method === 'model/list') {
+        return { data: [modelRow('gpt-fixture', true)], nextCursor: null }
+      }
+      return { config: {} }
+    }
+  })
+  const patch = (host: string) => ({
+    activeCodexManagedAccountId: host,
+    activeCodexManagedAccountIdsByRuntime: { host, wsl: {} }
+  })
+  let settings = createCodexAccountSettings(home, patch('a'))
+  let selection: CodexCatalogSelection | undefined
+  const key = (bound: boolean) => codexCatalogInvalidationKey(settings, selection, bound)
+  const move = async (host: string, automatic: boolean) => {
+    const previous = key(true)
+    const updates = patch(host)
+    selection = nextCodexCatalogSelection(settings, updates, selection, automatic)
+    settings = { ...settings, ...updates }
+    if (shouldWarmAccountCatalog(updates, automatic)) {
+      await runInStore(new AgentModelCatalogStore({ now: Date.now }), 'host')
+    }
+    if (previous !== key(true)) {
+      await runInStore(new AgentModelCatalogStore({ now: Date.now }), 'live')
+    }
+  }
+  const initial = key(false)
+  await move('b', true)
+  expect(settings.activeCodexManagedAccountId).toBe('b')
+  expect(key(false)).not.toBe(initial)
+  await move('c', true)
+  expect(calls).toEqual([])
+  expect(shouldWarmAccountCatalog({ ...patch('c'), codexManagedAccounts: [] }, true)).toBe(true)
+  await move('a', false)
+  for (const method of ['start', 'account/read', 'model/list', 'config/read']) {
+    expect(calls.filter((call) => call === method)).toHaveLength(2)
+  }
 })

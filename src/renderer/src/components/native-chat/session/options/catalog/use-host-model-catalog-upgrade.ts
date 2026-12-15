@@ -1,3 +1,4 @@
+import { codexCatalogInvalidationKey } from '../../../../../../../shared/settings/codex-catalog-selection'
 import {
   useCallback,
   useEffect,
@@ -105,16 +106,18 @@ export function useHostModelCatalogUpgrade(args: {
     if (!settings || (agent !== 'claude' && agent !== 'codex')) {
       return ''
     }
+    if (agent === 'codex') {
+      return codexCatalogInvalidationKey(
+        settings,
+        s.codexCatalogSelection,
+        args.providerRunning === true && (!newLaunch || args.hasTurn === true)
+      )
+    }
     const id =
-      agent === 'claude'
-        ? (settings.activeClaudeManagedAccountIdsByRuntime?.host ??
-          settings.activeClaudeManagedAccountId ??
-          null)
-        : (settings.activeCodexManagedAccountIdsByRuntime?.host ??
-          settings.activeCodexManagedAccountId ??
-          null)
-    const accounts =
-      agent === 'claude' ? settings.claudeManagedAccounts : settings.codexManagedAccounts
+      settings.activeClaudeManagedAccountIdsByRuntime?.host ??
+      settings.activeClaudeManagedAccountId ??
+      null
+    const accounts = settings.claudeManagedAccounts
     const active = id ? accounts?.find((entry) => entry.id === id) : undefined
     return `${id ?? ''}:${active?.lastAuthenticatedAt ?? ''}`
   })

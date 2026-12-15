@@ -26,7 +26,9 @@ export type SettingsApi = {
   ) => Promise<TerminalConfigImportPreview>
   previewKittyImport: (source?: TerminalConfigImportSource) => Promise<TerminalConfigImportPreview>
   previewWarpThemeImport: (source: WarpThemeImportSource) => Promise<WarpThemeImportPreview>
-  onChanged: (callback: (updates: Partial<GlobalSettings>) => void) => () => void
+  onChanged: (
+    callback: (updates: Partial<GlobalSettings>, automaticCodexSelection?: boolean) => void
+  ) => () => void
 }
 
 export type KeybindingsApi = {
