@@ -26,6 +26,7 @@ import { UsageLimitColdCuts } from './structured-agent-session-usage-limit-cold-
 import { isSignedOutContinueAllowed } from '../../../providers/accounts/automatic-switch-onward'
 import type {
   UsageLimitContinueSendCut as Cut,
+  UsageLimitRestart as Restart,
   UsageLimitTrackedAttempt as Attempt
 } from './structured-agent-session-usage-limit-send'
 import {
@@ -55,6 +56,8 @@ export class StructuredAgentSessionUsageLimitContinue {
   private readonly pendingHoldIds = new Set<string>()
   private holdWakeScheduled = false
   private readonly attempts = new Map<string, Attempt>()
+  /** Chats a sweep restarted that still hold a restart slot. */
+  private readonly restarts = new Map<string, Restart>()
   private readonly cancelling = new Set<string>()
   private readonly holds: UsageLimitAccountHolds
   private readonly cold: UsageLimitColdCuts
@@ -124,25 +127,28 @@ export class StructuredAgentSessionUsageLimitContinue {
     clearInterval(this.timer)
     this.stopSettings?.()
     this.stopAccounts?.()
-    this.pendingHoldIds.clear()
-    const rest = [this.limitedProviders, this.limitReached, this.cold, this.attempts, this.holds]
-    rest.forEach((c) => c.clear())
+    ;[
+      this.pendingHoldIds,
+      this.limitedProviders,
+      this.limitReached,
+      this.cold,
+      this.attempts,
+      this.restarts,
+      this.holds
+    ].forEach((c) => c.clear())
     this.deps.accountSwitch?.clear()
   }
 
   private wakeForHold(sessionId: string): void {
-    if (this.disposed) {
-      return
-    }
-    this.pendingHoldIds.add(sessionId)
-    if (!this.holdWakeScheduled) {
-      this.holdWakeScheduled = true
-      queueMicrotask(() => {
-        this.holdWakeScheduled = false
-        if (this.waitingWakes === 0) {
-          void this.flushPending()
-        }
-      })
+    if (!this.disposed) {
+      this.pendingHoldIds.add(sessionId)
+      if (!this.holdWakeScheduled) {
+        this.holdWakeScheduled = true
+        queueMicrotask(() => {
+          this.holdWakeScheduled = false
+          void (this.waitingWakes === 0 && this.flushPending())
+        })
+      }
     }
   }
 
@@ -246,16 +252,16 @@ export class StructuredAgentSessionUsageLimitContinue {
   /** Narrow entry point for manual account-switch handlers: wakes only the named usage-limited
    *  chats after the user approves moving them to the new usable account. */
   wakeMovedSessions = (sessionIds: readonly string[]): Promise<readonly string[]> => {
-    const run = () =>
+    const next = this.wakeChain.then(() =>
       wakeMovedUsageLimitSessions({
         ...this.sweepBase(),
         sessionIds,
         isDisposed: () => this.disposed,
         activePass: () => this.activePass,
-        runScopedPass: (ids, continued) => this.runPass(ids, continued, false),
+        runScopedPass: (ids, c) => this.runPass(ids, c, false),
         setWaiting: (d) => void ((this.waitingWakes += d) === 0 && d < 0 && this.flushPending())
       })
-    const next = this.wakeChain.then(run)
+    )
     this.wakeChain = next.catch(() => {})
     return next
   }
@@ -292,18 +298,14 @@ export class StructuredAgentSessionUsageLimitContinue {
         }
         return discardedAttribution
       } catch (error) {
-        this.warn(
-          scopedIds ? 'usage-limit held-chat sweep failed' : 'usage-limit continue sweep failed',
-          error
-        )
+        this.warn(`usage-limit ${scopedIds ? 'held-chat' : 'continue'} sweep failed`, error)
         return false
       } finally {
         this.running = false
         this.activePass = undefined
       }
     })()
-    this.activePass = pass
-    const discarded = await pass
+    const discarded = await (this.activePass = pass)
     if (chainFollowUp && this.waitingWakes === 0) {
       await this.flushPending()
     }
@@ -311,16 +313,15 @@ export class StructuredAgentSessionUsageLimitContinue {
   }
 
   private async flushPending(): Promise<void> {
-    if (this.disposed || this.running) {
-      return
-    }
-    if (this.rerun) {
-      this.rerun = false
-      await this.tick()
-    } else if (this.pendingHoldIds.size > 0) {
-      const next = new Set(this.pendingHoldIds)
-      this.pendingHoldIds.clear()
-      await this.runPass(next)
+    if (!this.disposed && !this.running) {
+      if (this.rerun) {
+        this.rerun = false
+        await this.tick()
+      } else if (this.pendingHoldIds.size > 0) {
+        const next = new Set(this.pendingHoldIds)
+        this.pendingHoldIds.clear()
+        await this.runPass(next)
+      }
     }
   }
 
@@ -329,6 +330,7 @@ export class StructuredAgentSessionUsageLimitContinue {
     holds: this.holds,
     cold: this.cold,
     attempts: this.attempts,
+    restarts: this.restarts,
     activeCut: this.activeCut,
     noteLimitReached: this.noteLimitReached,
     noteLimitedCut: this.noteLimitedCut,
