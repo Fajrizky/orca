@@ -204,6 +204,9 @@ export async function wakeMovedUsageLimitSessions(args: {
       return []
     }
     for (const id of ids) {
+      if (args.isDisposed()) {
+        return []
+      }
       if (!args.deps.sessions.has(id) && !args.cold.has(id)) {
         await args.cold.read(id, true).catch(() => null)
       }

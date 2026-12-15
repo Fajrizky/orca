@@ -48,6 +48,7 @@ export class StructuredAgentSessionUsageLimitContinue {
   private running = false
   private activePass: Promise<boolean> | undefined
   private waitingWakes = 0
+  private wakeChain: Promise<unknown> = Promise.resolve()
   private rerun = false
   private discardReruns = 0
   private disposed = false
@@ -244,27 +245,27 @@ export class StructuredAgentSessionUsageLimitContinue {
 
   /** Narrow entry point for manual account-switch handlers: wakes only the named usage-limited
    *  chats after the user approves moving them to the new usable account. */
-  wakeMovedSessions = (sessionIds: readonly string[]): Promise<readonly string[]> =>
-    wakeMovedUsageLimitSessions({
-      ...this.sweepBase(),
-      sessionIds,
-      isDisposed: () => this.disposed,
-      activePass: () => this.activePass,
-      runScopedPass: (ids, continued) => this.runPass(ids, continued, false),
-      setWaiting: (delta) => {
-        this.waitingWakes += delta
-        if (delta < 0 && this.waitingWakes === 0) {
-          void this.flushPending()
-        }
-      }
-    })
+  wakeMovedSessions = (sessionIds: readonly string[]): Promise<readonly string[]> => {
+    const run = () =>
+      wakeMovedUsageLimitSessions({
+        ...this.sweepBase(),
+        sessionIds,
+        isDisposed: () => this.disposed,
+        activePass: () => this.activePass,
+        runScopedPass: (ids, continued) => this.runPass(ids, continued, false),
+        setWaiting: (d) => void ((this.waitingWakes += d) === 0 && d < 0 && this.flushPending())
+      })
+    const next = this.wakeChain.then(run)
+    this.wakeChain = next.catch(() => {})
+    return next
+  }
 
   private async runPass(
     scopedIds?: ReadonlySet<string>,
     continued?: Set<string>,
     chainFollowUp = true
   ): Promise<boolean> {
-    if (this.disposed || this.running) {
+    if (this.disposed || this.running || (!scopedIds && this.waitingWakes > 0)) {
       this.rerun ||= !this.disposed && !scopedIds
       return false
     }
