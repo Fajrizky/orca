@@ -138,66 +138,74 @@ it('writes Moved to divider on next turn start even when the target account is c
   }
 })
 
-it('names the launched Codex account when selection changes before the journal read', async () => {
-  const home = { variable: 'CODEX_HOME', path: '/tmp/codex-move-shared' }
-  let selected = 'a'
-  const sources = usageLimitAccountSources({
-    settings: (): Record<string, unknown> => ({
-      activeCodexManagedAccountId: selected,
-      codexManagedAccounts: [
-        { id: 'b', email: 'B' },
-        { id: 'c', email: 'C' }
-      ]
-    }),
-    rateLimits: () => null,
-    shellEnvironment: async () => ({}),
-    shellEnvironmentRevision: () => 1,
-    claudeLaunchEnv: () => ({})
-  })
-  const rig = await createQueuedMessageTestRig({
-    restartable: true,
-    attach: { accountHome: home },
-    acquiredAccountHome: () => home,
-    accountKey: () => selected,
-    now: () => NOW + 1,
-    usageLimitAutoContinue: {
-      isEnabled: () => false,
-      isWorkspaceAsleep: () => false,
-      subscribe: () => () => {},
-      launchedAccountLabel: sources.launchedAccountLabel
-    }
-  })
-  try {
-    const { host, store } = rig
-    const { journal } = await host.conversation(SESSION)
-    await host.setSessionTabVisibility(SESSION, true)
-    await eventually(() => expect(store.getRecord(SESSION)?.launchedAccount?.accountId).toBe('a'))
-    await appendUsageLimitedTurn(journal, {
-      resetsAt: RESET,
-      fence: store.getRecord(SESSION)!.lease.runtimeFence
+it.each(['b', 'c'])(
+  'names the Codex child that accepts after a selection race (%s)',
+  async (accepted) => {
+    const home = { variable: 'CODEX_HOME', path: '/tmp/codex-move-shared' }
+    let selected = 'a'
+    const sources = usageLimitAccountSources({
+      settings: (): Record<string, unknown> => ({
+        activeCodexManagedAccountId: selected,
+        codexManagedAccounts: [
+          { id: 'b', email: 'B' },
+          { id: 'c', email: 'C' }
+        ]
+      }),
+      rateLimits: () => null,
+      shellEnvironment: async () => ({}),
+      shellEnvironmentRevision: () => 1,
+      claudeLaunchEnv: () => ({})
     })
-    const read = journal.reads.usageLimitCut.bind(journal.reads)
-    const spy = vi.spyOn(journal.reads, 'usageLimitCut').mockImplementation((options) => {
-      if (options?.excludeSubmission !== undefined) {
-        selected = 'c'
+    const rig = await createQueuedMessageTestRig({
+      restartable: true,
+      attach: { accountHome: home },
+      acquiredAccountHome: () => home,
+      accountKey: () => selected,
+      // A bound launch can stay on B or the final account check can require a new child on C.
+      launchAccountKey: () => (selected === 'c' ? accepted : selected),
+      now: () => NOW + 1,
+      usageLimitAutoContinue: {
+        isEnabled: () => false,
+        isWorkspaceAsleep: () => false,
+        subscribe: () => () => {},
+        launchedAccountLabel: sources.launchedAccountLabel
       }
-      return read(options)
     })
-    selected = 'b'
-    const id = await rig.workingSend()
-    expect(store.getRecord(SESSION)?.launchedAccount?.accountId).toBe('b')
-    await rig.settleAccepted(id, 'account-b')
-    await eventually(async () => {
+    try {
+      const { host, store } = rig
+      const { journal } = await host.conversation(SESSION)
+      await host.setSessionTabVisibility(SESSION, true)
+      await eventually(() => expect(store.getRecord(SESSION)?.launchedAccount?.accountId).toBe('a'))
+      await appendUsageLimitedTurn(journal, {
+        resetsAt: RESET,
+        fence: store.getRecord(SESSION)!.lease.runtimeFence
+      })
+      const read = journal.reads.usageLimitCut.bind(journal.reads)
+      const spy = vi.spyOn(journal.reads, 'usageLimitCut').mockImplementation((options) => {
+        if (options?.excludeSubmission !== undefined) {
+          selected = 'c'
+        }
+        return read(options)
+      })
+      selected = 'b'
+      const id = await rig.workingSend()
       expect(selected).toBe('c')
-      const { items } = await readTestJournalSnapshot(journal)
-      expect(
-        items.flatMap((i) =>
-          i.body.kind === 'status' && i.body.text.startsWith('Moved to ') ? [i.body.text] : []
-        )
-      ).toEqual(['Moved to B.'])
-    })
-    spy.mockRestore()
-  } finally {
-    await rig.dispose()
+      const launched = store.getRecord(SESSION)?.launchedAccount
+      expect(launched?.accountId).toBe(accepted)
+      expect(rig.dispatch.mock.calls[0]![0].fence).toBe(launched?.fence)
+      selected = accepted === 'b' ? 'c' : 'b'
+      await rig.settleAccepted(id, 'account-turn')
+      await eventually(async () => {
+        const { items } = await readTestJournalSnapshot(journal)
+        expect(
+          items.flatMap((i) =>
+            i.body.kind === 'status' && i.body.text.startsWith('Moved to ') ? [i.body.text] : []
+          )
+        ).toEqual([accepted === 'b' ? 'Moved to B.' : 'Moved to C.'])
+      })
+      spy.mockRestore()
+    } finally {
+      await rig.dispose()
+    }
   }
-})
+)

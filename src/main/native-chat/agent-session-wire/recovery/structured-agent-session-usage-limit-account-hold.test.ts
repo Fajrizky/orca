@@ -604,18 +604,18 @@ it('treats switching between two same-home Codex accounts as a usable move via l
   await holds.attribute('chat', host, limited, SWITCHED)
   let cut = holds.withSwitchReset('chat', limited)
   expect(holds.ready('chat', cut, SWITCHED)).toBe(false)
-  expect(holds.usableMoveLabel('chat', cut)).toBe('personal@example.test')
+  expect(holds.verdict('chat', cut, SWITCHED).resetsAt).toBe(resetsAt)
 
   holds.approveManualWake('chat')
   await holds.attribute('chat', host, limited, SWITCHED)
   cut = holds.withSwitchReset('chat', limited)
   expect(holds.ready('chat', cut, SWITCHED)).toBe(true)
-  expect(holds.usableMoveLabel('chat', cut)).toBe('personal@example.test')
+  expect(holds.verdict('chat', cut, SWITCHED).resetsAt).toBe(SWITCHED)
 
   // Switching back to codex-a on the same home drops the move.
   settings = { ...settings, activeCodexManagedAccountId: 'codex-a' }
   await holds.attribute('chat', host, limited, SWITCHED + 1_000)
   cut = holds.withSwitchReset('chat', limited)
-  expect(holds.usableMoveLabel('chat', cut)).toBeUndefined()
+  expect(holds.verdict('chat', cut, SWITCHED + 1_000).resetsAt).toBe(resetsAt)
   expect(holds.ready('chat', cut, SWITCHED + 60_000)).toBe(false)
 })
