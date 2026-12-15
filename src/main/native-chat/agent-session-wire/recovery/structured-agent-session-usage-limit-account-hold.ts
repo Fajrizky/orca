@@ -152,7 +152,7 @@ export class UsageLimitAccountHolds {
     const follow =
       this.isMoved?.(id, limited) &&
       auto?.isEnabled?.() !== false &&
-      (floor === undefined || !Number.isFinite(floor) || (limited.turnEndedAt ?? 0) > floor)
+      (floor === undefined || (Number.isFinite(floor) && (limited.turnEndedAt ?? 0) > floor))
     recordAccountSelection(
       this.selections,
       id,

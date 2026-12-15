@@ -423,13 +423,15 @@ it('immediate wake runs only for automatic switches or approved manual wakes, an
   let currentHome = NEXT
   let launchedFence = 3
   let openWork = false
-  let settings: Record<string, unknown> = {
+  let floor = 0
+  const accounts = {
     activeClaudeManagedAccountId: 'acct-b',
     claudeManagedAccounts: [
       { id: 'acct-a', email: 'work@example.test', lastAuthenticatedAt: ENDED - 10_000 },
       { id: 'acct-b', email: 'personal@example.test', lastAuthenticatedAt: ENDED - 10_000 }
     ]
   }
+  let settings: Record<string, unknown> = accounts
   let cachedUsage: ReadonlyMap<string, ProviderRateLimits> | undefined
   const sources = usageLimitAccountSources({
     rateLimits: () => ({
@@ -443,7 +445,8 @@ it('immediate wake runs only for automatic switches or approved manual wakes, an
     shellEnvironmentRevision: () => 1,
     claudeLaunchEnv: () => ({})
   })
-  const run = async (opts?: { automatic?: boolean; approvedManual?: boolean }) => {
+  type Wake = { automatic?: boolean; approvedManual?: boolean }
+  const attribute = async (cut: typeof CUT, opts?: Wake) => {
     const holds = new UsageLimitAccountHolds(
       async () => openWork,
       opts?.automatic ? () => true : undefined
@@ -463,26 +466,36 @@ it('immediate wake runs only for automatic switches or approved manual wakes, an
       },
       launchAccountHome: async () => currentHome,
       usageLimitAutoContinue: {
+        isEnabled: () => true,
+        automaticSwitchAdapters: new Map([['claude', { after: () => floor }]]),
         accountWitness: sources.accountWitness,
         usableStartAccount: sources.usableStartAccount
       }
     } as unknown as Parameters<UsageLimitAccountHolds['attribute']>[1]
-    await holds.attribute('chat', host, limited, SWITCHED)
+    await holds.attribute('chat', host, cut, SWITCHED)
+    return holds
+  }
+  const run = async (opts?: Wake) => {
+    const holds = await attribute(limited, opts)
     return { holds, cut: holds.withSwitchReset('chat', limited) }
   }
-
-  // Unapproved manual switch to usable target B: does NOT wake immediately.
   let state = await run()
   expect(state.holds.ready('chat', state.cut, SWITCHED)).toBe(false)
 
   expect(state.holds.verdict('chat', state.cut, SWITCHED).resetsAt).toBe(resetsAt)
   expect(state.holds.ready('chat', state.cut, SWITCHED + 180_000)).toBe(false)
 
-  // Automatic switch to usable target B: ready immediately with no grace wait.
   state = await run({ automatic: true })
   expect(state.holds.ready('chat', state.cut, SWITCHED)).toBe(true)
 
-  // An approved wake skips the grace period.
+  // A pending switched chat cannot follow a manual pick after switching is disabled.
+  floor = Infinity
+  const pending = await attribute(CUT, { automatic: true })
+  expect(pending.withSwitchReset('chat', CUT).resetsAt).toBeUndefined()
+  state = await run({ automatic: true })
+  expect(state.holds.verdict('chat', state.cut, SWITCHED).resetsAt).toBe(resetsAt)
+  expect(state.holds.ready('chat', state.cut, SWITCHED + 180_000)).toBe(false)
+  floor = 0
   state = await run({ approvedManual: true })
   expect(state.holds.ready('chat', state.cut, SWITCHED)).toBe(true)
 
@@ -516,11 +529,7 @@ it('immediate wake runs only for automatic switches or approved manual wakes, an
 
   // Cooling-down target B: no usable move, not ready before or after original reset while cooling down.
   settings = {
-    activeClaudeManagedAccountId: 'acct-b',
-    claudeManagedAccounts: [
-      { id: 'acct-a', email: 'work@example.test', lastAuthenticatedAt: ENDED - 10_000 },
-      { id: 'acct-b', email: 'personal@example.test', lastAuthenticatedAt: ENDED - 10_000 }
-    ],
+    ...accounts,
     accountCooldowns: { claude: { 'acct-b': resetsAt + 3_600_000 } }
   }
   state = await run({ approvedManual: true })
@@ -528,13 +537,7 @@ it('immediate wake runs only for automatic switches or approved manual wakes, an
   expect(state.holds.ready('chat', state.cut, resetsAt + 60_000)).toBe(false)
 
   // Fresh cached spent reading on B: no usable move, not ready before or after original reset.
-  settings = {
-    activeClaudeManagedAccountId: 'acct-b',
-    claudeManagedAccounts: [
-      { id: 'acct-a', email: 'work@example.test', lastAuthenticatedAt: ENDED - 10_000 },
-      { id: 'acct-b', email: 'personal@example.test', lastAuthenticatedAt: ENDED - 10_000 }
-    ]
-  }
+  settings = accounts
   cachedUsage = indexAccountUsageObservations(
     {
       ...reading({ usedPercent: 100, resetsAt: resetsAt + 3_600_000 }),
