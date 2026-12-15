@@ -50,6 +50,8 @@ it.each([null, RESET])('keeps the provider reset (%s) until an explicit wake', a
   try {
     const { host, store } = rig
     const { journal } = await host.conversation(SESSION)
+    const waiting =
+      'All saved Claude accounts are out of usage. This chat will continue once one resets.'
     const items = async () => (await readTestJournalSnapshot(journal)).items
     const userCount = async () =>
       (await items()).filter((i) => i.body.kind === 'message' && i.body.role === 'user').length
@@ -64,32 +66,22 @@ it.each([null, RESET])('keeps the provider reset (%s) until an explicit wake', a
       fence: store.getRecord(SESSION)!.lease.runtimeFence
     })
     await host.usageLimitContinue.tick()
-    expect(await notices()).toContain(
-      'All saved Claude accounts are out of usage. This chat will continue once one resets.'
-    )
+    expect(await notices()).toContain(waiting)
     const before = await userCount()
-
-    // Manual switch to homeB without wakeMovedSessions: tick() does not continue the chat.
     currentHome = homeB
     await host.usageLimitContinue.tick()
     now += 180_000
     await host.usageLimitContinue.tick()
     const cut = await journal.reads.usageLimitCut()
     expect(cut).not.toBeNull()
-    expect(await notices()).not.toContain(
-      'All saved Claude accounts are out of usage. This chat will continue once one resets.'
-    )
+    expect(await notices()).not.toContain(waiting)
     const state = host.usageLimitContinue.readState(SESSION, cut)
     expect(state?.continueAt ?? state?.resetsAt).toBe(resetsAt ?? undefined)
     expect(await userCount()).toBe(before)
     expect(await notices()).not.toContain('Moved to Personal Claude.')
-
-    // Unusable target on wakeMovedSessions: nothing sent, returns [].
     usable = null
     expect(await host.usageLimitContinue.wakeMovedSessions([SESSION])).toEqual([])
     expect(await userCount()).toBe(before)
-
-    // Usable target on wakeMovedSessions([SESSION]): continues right away.
     usable = { label: 'Personal Claude' }
     expect(await host.usageLimitContinue.wakeMovedSessions([SESSION, 'missing'])).toEqual([SESSION])
     expect(await userCount()).toBe(before + 1)
