@@ -1,3 +1,4 @@
+import { readTestJournalSnapshot } from '../../../agent-session-journal/journal-observation.test-support'
 import { expect, it, vi } from 'vitest'
 import type {
   AutomaticSwitchAdapter,
@@ -322,6 +323,96 @@ it('wakes only held sessions on account changes and isolates a stuck provider sw
 
     releaseClaudeSwitch.resolve()
     reads.mockRestore()
+  } finally {
+    await rig.dispose()
+  }
+})
+
+it('continues only the sibling that can open its history on the selected account', async () => {
+  let account = 'a'
+  const sibling = 'session-readable'
+  const adapter: AutomaticSwitchAdapter = {
+    provider: 'claude',
+    label: 'Claude',
+    after: () => 0,
+    idle: () => true,
+    stateKey: () => account,
+    canFollow: async (entry, current) => current() && account === 'b' && entry.id === sibling,
+    switch: async ({ cuts, commitAtCut }) => {
+      const first = cuts[0]
+      if (!first || account !== 'a') {
+        return
+      }
+      return commitAtCut(first, async () => {
+        account = 'b'
+        return { ...first, movedTo: 'B', handled: cuts }
+      })
+    }
+  }
+  const rig = await createQueuedMessageTestRig({
+    agent: 'claude',
+    restartable: true,
+    attach: { accountHome: claudeHome('a') },
+    acquiredAccountHome: () => claudeHome(account),
+    hostDeps: { launchAccountHome: async () => claudeHome(account) },
+    now: () => NOW + 10,
+    usageLimitAutoContinue: {
+      isEnabled: () => true,
+      isAccountSwitchingEnabled: () => true,
+      isAutomaticAccountSwitchingOn: () => true,
+      isWorkspaceAsleep: () => false,
+      subscribe: () => () => {},
+      accountWitness: () => account,
+      usableStartAccount: () => ({ label: account }),
+      automaticSwitchAdapters: new Map([['claude', adapter]])
+    }
+  })
+  try {
+    const { host, store } = rig
+    expect(
+      await host.attach(
+        QUEUED_RIG_CALLER,
+        hostTestAttachParams(null, {
+          provider: 'claude',
+          agent: 'claude',
+          providerHandle: { kind: 'claude', sessionId: 'thread-readable', leafUuid: null },
+          accountHome: claudeHome('a'),
+          envelope: {
+            sessionId: sibling,
+            clientOperationId: hostTestOperationId(),
+            expectedRuntimeFence: null,
+            payloadFingerprint: ''
+          }
+        })
+      )
+    ).toMatchObject({ ok: true })
+    for (const id of [SESSION, sibling]) {
+      await host.setSessionTabVisibility(id, true)
+      await eventually(() =>
+        expect(host.collaboratorsForTests().sessions.get(id)?.child?.phase).toBe('ready')
+      )
+      await appendUsageLimitedTurn((await host.conversation(id)).journal, {
+        resetsAt: RESET,
+        fence: store.getRecord(id)!.lease.runtimeFence
+      })
+    }
+    const child = host.collaboratorsForTests().sessions.get(SESSION)?.child
+    await host.usageLimitContinue.tick()
+    await host.usageLimitContinue.tick()
+    expect(account).toBe('b')
+    await eventually(() =>
+      expect(rig.dispatch.mock.calls.map(([call]) => call.sessionId)).toEqual([sibling])
+    )
+    expect(host.collaboratorsForTests().sessions.get(SESSION)?.child).toBe(child)
+    expect(store.getRecord(SESSION)?.launchedAccount?.accountHome).toEqual(claudeHome('a'))
+    const snapshot = await readTestJournalSnapshot((await host.conversation(SESSION)).journal)
+    expect(
+      snapshot.items
+        .filter(({ body }) => body.kind === 'status' && body.tone === 'notice')
+        .map(({ body }) => body.kind === 'status' && body.text)
+    ).toEqual([
+      "Claude is out of usage, but this chat can't continue on another account. Start a new chat to use one."
+    ])
   } finally {
     await rig.dispose()
   }

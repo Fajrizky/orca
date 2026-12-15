@@ -27,7 +27,6 @@ import {
 } from './account-recovery-history'
 import { claudeRecoveryLogin } from './next-account-sign-in'
 import { hostCooldownAccountKey, resolveNextHostAccountLogged } from './next-account-resolution'
-import { hostSelectionId } from './host-account-mutation-queue'
 import type {
   AutomaticAccountSwitchCut,
   AutomaticAccountSwitchResult
@@ -64,18 +63,7 @@ export type AccountSwitchStatePatch = Pick<
   AutomaticAccountSwitchSettings,
   'accountCooldowns' | 'automaticAccountSwitchHandledCuts'
 >
-export const MANAGED_ACCOUNT_LANES: Record<OrderedAccountProvider, ManagedAccountLane> = {
-  claude: {
-    provider: 'claude',
-    accounts: (s) => s.claudeManagedAccounts,
-    hostId: (s) => hostSelectionId('claude', s)
-  },
-  codex: {
-    provider: 'codex',
-    accounts: (s) => s.codexManagedAccounts,
-    hostId: (s) => hostSelectionId('codex', s)
-  }
-}
+export { MANAGED_ACCOUNT_LANES } from './automatic-switch-reason'
 type Deps = {
   lane: ManagedAccountLane
   settings: () => AccountSwitchSettings
@@ -85,6 +73,7 @@ type Deps = {
   launchEnv: () => NodeJS.ProcessEnv
   launchHome: (record: AgentSessionRecord) => Promise<AgentSessionAccountHome | null>
   hostLaunchHome?: () => Promise<AgentSessionAccountHome | null>
+  deferChatHistory?: boolean
   transcript: RecoveryTranscriptReader
   canPrepare: () => boolean
   select: (
@@ -209,15 +198,18 @@ export async function switchAccountAfterLimit(
       active && router && !('managedHomePath' in active)
         ? (await bound(claudeRecoveryLogin(router, launchEnv)(active))).covered
         : false
-    const affectedChats = await bound(
-      collectRecoveryHistorySubjects(
-        affected,
-        deps.transcript,
-        launchEnv,
-        assertCurrent,
-        provider === 'codex' ? settings : undefined
-      )
-    )
+    const defer = deps.deferChatHistory && affected.every((c) => c.record)
+    const affectedChats = defer
+      ? affected.map((c) => ({ record: c.record! }))
+      : await bound(
+          collectRecoveryHistorySubjects(
+            affected,
+            deps.transcript,
+            launchEnv,
+            assertCurrent,
+            provider === 'codex' ? settings : undefined
+          )
+        )
     if (!affectedChats) {
       return reasonResult('history-cannot-move')
     }
@@ -230,6 +222,7 @@ export async function switchAccountAfterLimit(
         launchEnv,
         activeAccount: { id, home: launch.path, coveredBySystemDefault: covered },
         affectedChats,
+        skipHistoryCheck: defer,
         now,
         assertCurrent
       })

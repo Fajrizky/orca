@@ -1,3 +1,4 @@
+import { hostSelectionId } from './host-account-mutation-queue'
 import type {
   ClaudeManagedAccount,
   CodexManagedAccount
@@ -299,5 +300,18 @@ export function stopOnwardSwitchCuts<T>(
       ...(onwardFrom ? { onwardFrom } : {}),
       ...(hop !== undefined ? { hop } : {})
     }))
+  }
+}
+
+export const MANAGED_ACCOUNT_LANES: Record<OrderedAccountProvider, ManagedAccountLane> = {
+  claude: {
+    provider: 'claude',
+    accounts: (s) => s.claudeManagedAccounts,
+    hostId: (s) => hostSelectionId('claude', s)
+  },
+  codex: {
+    provider: 'codex',
+    accounts: (s) => s.codexManagedAccounts,
+    hostId: (s) => hostSelectionId('codex', s)
   }
 }

@@ -1,3 +1,4 @@
+import { canFollowManagedAccount } from '../../../../providers/accounts/account-recovery-history'
 import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -576,12 +577,16 @@ it('writes one in-place Orca reason notice per skip reason, revises in place whe
     }
     await writeLogin('current', true)
     installClaudeProfileRouter(router)
+    const reader = async () => transcript
+    const targetHome = async () => ({ ...home, path: router.accountHome('next') })
     const adapter: AutomaticSwitchAdapter = {
       provider: 'claude',
       label: 'Claude',
       after: () => 0,
       idle: () => true,
       stateKey: () => stateVersion,
+      canFollow: (cut, current) =>
+        canFollowManagedAccount('claude', cut, current, reader, {}, targetHome),
       switch: (request) =>
         switchAccountAfterLimit(
           { ...request, provider: 'claude' },
@@ -594,7 +599,8 @@ it('writes one in-place Orca reason notice per skip reason, revises in place whe
             rateLimits: null,
             launchEnv: () => ({}),
             launchHome: async () => home,
-            transcript: async () => transcript,
+            deferChatHistory: true,
+            transcript: reader,
             canPrepare: () => true,
             select: async (id, beforeCommit) => {
               beforeCommit(() => true)
@@ -681,6 +687,8 @@ it('writes one in-place Orca reason notice per skip reason, revises in place whe
       expect(await readNotices(journal)).toEqual([expected])
     }
 
+    expect(settings.activeClaudeManagedAccountId).toBe('next')
+    expect(rig.dispatch).not.toHaveBeenCalled()
     transcript = transcriptPath
     stateVersion = 'switched'
     now += 1_000

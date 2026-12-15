@@ -99,6 +99,7 @@ export async function resolveNextHostAccount(input: {
   cooldowns: Readonly<Record<string, number>> | undefined
   launchEnv: NodeJS.ProcessEnv
   activeAccount: { id: string | null; home: string; coveredBySystemDefault?: boolean }
+  skipHistoryCheck?: boolean
   affectedChats: readonly RecoveryHistorySubject[]
   now: number
   assertCurrent?: () => void
@@ -192,7 +193,9 @@ export async function resolveNextHostAccount(input: {
       skip(account, 'notSignedIn')
       continue
     }
-    history ??= await readRecoveryHistory(provider, input.affectedChats, input.assertCurrent)
+    history ??= input.skipHistoryCheck
+      ? 'reachable'
+      : await readRecoveryHistory(provider, input.affectedChats, input.assertCurrent)
     if (history === 'blocked') {
       return { reason: 'history-cannot-move' }
     }

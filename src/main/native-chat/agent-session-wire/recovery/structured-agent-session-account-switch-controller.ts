@@ -1,3 +1,4 @@
+import { mapWithConcurrency } from '../../../../shared/concurrency/map-with-concurrency'
 import { isDeepStrictEqual } from 'node:util'
 import type { StructuredAgentSessionMutationContext } from '../operations/structured-agent-session-mutation-context'
 import type { StructuredAgentSessionHost } from '../host/structured-agent-session-host'
@@ -26,22 +27,8 @@ import {
 import { trackChatAccountSwitchAttempt } from '../../../telemetry/automatic-account-switch-telemetry'
 import { takeDeferredSwitchCuts } from './structured-agent-session-switch-eligibility'
 
-/** One batch per adapter: agents that share an account pool (OpenCode and OpenCode 2) map to one
- *  adapter, so their cuts are decided together and one limit can't rotate past another's choice. */
-export function switchBatches(
-  adapters: ReadonlyMap<AutomaticSwitchProvider, AutomaticSwitchAdapter>,
-  cuts: ReadonlyMap<AutomaticSwitchProvider, readonly AutomaticAccountSwitchCut[]>
-) {
-  const batches = new Map<AutomaticSwitchAdapter, AutomaticAccountSwitchCut[]>()
-  for (const [key, adapter] of adapters) {
-    batches.set(adapter, [...(batches.get(adapter) ?? []), ...(cuts.get(key) ?? [])])
-  }
-  return [...batches].map(([adapter, list]) => ({
-    provider: adapter.provider,
-    adapter,
-    cuts: list
-  }))
-}
+import { createHistoryCheck, switchBatches } from './structured-agent-session-switch-history'
+export { switchBatches }
 
 export function createAccountSwitchController(
   context: StructuredAgentSessionMutationContext,
@@ -60,6 +47,7 @@ export function createAccountSwitchController(
   const deferredByAdapter = new Map<AutomaticSwitchAdapter, Set<string>>()
   const notes = createAutomaticSwitchNoteWriter(host, (id) => isUsageLimitChatOpen(store, id), warn)
   const verdicts = createAccountSwitchVerdicts(context, reobserveTurnEnd, warn, readLoadedCut)
+  const canFollow = createHistoryCheck(auto, notes)
   const begin = (
     isMovedBySwitch: (id: string, cut: HostUsageLimitCut) => boolean,
     scopedSessionIds?: ReadonlySet<string>,
@@ -249,7 +237,19 @@ export function createAccountSwitchController(
                 adapters.forEach((reg, key) => reg === adapter && movedProviders.add(key))
               }
               skipped.delete(provider)
-              record(moved)
+              if (adapter.canFollow) {
+                const allowed = await mapWithConcurrency(movedList, 4, (c) =>
+                  canFollow(c, () => canNote(c))
+                )
+                const handled = movedList.filter((c, i) => allowed[i] && canNote(c))
+                record(handled.length ? { ...moved, handled } : undefined)
+                if (!handled.length) {
+                  return
+                }
+                moved.handled = handled
+              } else {
+                record(moved)
+              }
               if (active() && (moved.skippedReasons?.length || moved.movedFrom)) {
                 await notes.writeResult(moved, adapter.label, canNote)
               }
@@ -295,6 +295,8 @@ export function createAccountSwitchController(
   }
   return {
     ...verdicts,
+    canFollow,
+
     clear: () => {
       deferredByAdapter.clear()
       skipped.clear()

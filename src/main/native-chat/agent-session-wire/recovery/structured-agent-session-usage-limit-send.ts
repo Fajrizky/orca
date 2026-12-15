@@ -1,7 +1,10 @@
+import type { UsageLimitSweepDeps } from './structured-agent-session-host-background'
+import { usageLimitAttributionBindingHolds } from './structured-agent-session-usage-limit-relaunch'
 import type { UsageLimitContinueDeps } from './structured-agent-session-usage-limit-continue-deps'
 import { AgentSessionPreDispatchError } from '../operations/structured-agent-session-operation-settlement'
 import {
   switchFreeIdentity as attemptIdentity,
+  type SwitchReset,
   type HostUsageLimitCut
 } from './structured-agent-session-usage-limit-chain'
 import { RestartContinuationSupersededError } from './structured-agent-session-restart-continuation'
@@ -9,6 +12,7 @@ import type { UsageLimitAccountHolds } from './structured-agent-session-usage-li
 import type { UsageLimitColdCuts } from './structured-agent-session-usage-limit-cold-cuts'
 import { usageLimitContinueMutation } from './structured-agent-session-usage-limit-continue-message'
 import {
+  cancelsCut,
   activeUsageLimitCut,
   type UsageLimitContinueAttempt
 } from './structured-agent-session-usage-limit-disposition'
@@ -25,10 +29,11 @@ const USAGE_LIMIT_RESTART_HOLD_MS = 10 * 60_000
 
 export type UsageLimitRestart = { at: number; idleSince?: number }
 
-export type UsageLimitContinueSendCut = HostUsageLimitCut & {
-  resetsAt: number
-  turnEndedAt: number
-}
+export type UsageLimitContinueSendCut = HostUsageLimitCut &
+  SwitchReset & {
+    resetsAt: number
+    turnEndedAt: number
+  }
 /** `identity` names the journal's cut, not a reset a switch or room derived: a reading that comes
  *  and goes never clears an unconfirmed send. */
 export type UsageLimitTrackedAttempt = UsageLimitContinueAttempt & { at: number }
@@ -53,7 +58,7 @@ async function deferUnchangedCut(
 }
 
 export async function sendUsageLimitContinue(args: {
-  deps: UsageLimitContinueDeps
+  deps: UsageLimitSweepDeps
   holds: UsageLimitAccountHolds
   cold: UsageLimitColdCuts
   attempts: Map<string, UsageLimitTrackedAttempt>
@@ -80,6 +85,23 @@ export async function sendUsageLimitContinue(args: {
   if (!holds.ready(id, cut, deps.now())) {
     deps.publish(id)
     return
+  }
+  const record = deps.host.store.getRecord(id)
+  if (record && deps.accountSwitch && holds.movedForCut(id, cut)) {
+    const original = cut.resetFromSwitch ? { ...cut, resetsAt: undefined } : cut
+    const current = () =>
+      usageLimitAttributionBindingHolds(id, deps.host, binding) &&
+      eligible(id, cut) &&
+      !cancelsCut(deps.host.store.getRecord(id)?.usageLimitContinueCancel, cut)
+    if (
+      !(await deps.accountSwitch.canFollow(
+        { id, record, cut: original, home: record.accountHome },
+        current
+      ))
+    ) {
+      await onTerminalFailure?.('superseded')
+      return
+    }
   }
   const at = deps.now()
   const { runtimeFence, launchFence } = binding

@@ -112,6 +112,7 @@ export type AutomaticSwitchAdapter = {
   /** Display only: true when another saved account could take a limited chat over. */
   hasOtherAccount?: () => boolean
   holdsAcquire?: boolean
+  canFollow?: (cut: AutomaticAccountSwitchCut, current: () => boolean) => Promise<boolean>
   /** Returns the currently selected host account id when `cutId` is eligible for an onward hop. */
   onwardAccount?: (
     cutId: string,
