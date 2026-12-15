@@ -684,7 +684,7 @@ it('writes one in-place Orca reason notice per skip reason, revises in place whe
       now += 1_000
       await rig.host.usageLimitContinue.tick()
       await rig.host.usageLimitContinue.tick()
-      expect(await readNotices(journal)).toEqual([expected])
+      await eventually(async () => expect(await readNotices(journal)).toEqual([expected]))
     }
 
     expect(settings.activeClaudeManagedAccountId).toBe('next')

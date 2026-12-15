@@ -249,6 +249,12 @@ export async function runUsageLimitContinueSweep(args: {
         : undefined
     const blocked =
       !cut || !continuable(id, cut) || attempt?.unconfirmed || (attempt?.count ?? 0) >= 5
+    const retryAt =
+      attempt && attempt.count > 0 ? attempt.at + 60_000 * 2 ** (attempt.count - 1) : 0
+    const now = deps.now()
+    if (!blocked && now < retryAt) {
+      continue
+    }
     if (
       !blocked &&
       read &&
@@ -262,12 +268,9 @@ export async function runUsageLimitContinueSweep(args: {
       await releaseNotContinued()
       continue
     }
-    const retryAt =
-      attempt && attempt.count > 0 ? attempt.at + 60_000 * 2 ** (attempt.count - 1) : 0
-    const now = deps.now()
-    if (holds.ready(id, cut, now, retryAt)) {
+    if (holds.ready(id, cut, now)) {
       due.push({ id, cut, at: attempt?.at ?? 0 })
-    } else if (now >= retryAt && read && deps.accountSwitch?.isSwitchedPending(id, read)) {
+    } else if (read && deps.accountSwitch?.isSwitchedPending(id, read)) {
       await deps.accountSwitch.releaseSwitched(id, read)
     }
   }
