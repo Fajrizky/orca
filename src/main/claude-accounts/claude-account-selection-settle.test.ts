@@ -1,3 +1,4 @@
+import { shouldWarmAccountCatalog } from '../../shared/settings/managed-catalog-selection'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -142,10 +143,14 @@ it('marks selectHostAccountIfIdle as automatic and manual selectAccount as non-a
     removeAccountFolder: vi.fn(),
     getRuntimeConfigDir: () => '/unused'
   }
+  const warmups: string[] = []
   const service = new ClaudeAccountService(
     {
       getSettings: () => settings,
-      updateSettings: (patch) => {
+      updateSettings: (patch, options) => {
+        if (shouldWarmAccountCatalog(patch, options?.automaticAccountSelection)) {
+          warmups.push(patch.activeClaudeManagedAccountId ?? 'system')
+        }
         settings = { ...settings, ...patch }
       }
     },
@@ -159,7 +164,9 @@ it('marks selectHostAccountIfIdle as automatic and manual selectAccount as non-a
   service.onSelectionApplied((_committed, details) => origins.push(details?.automatic))
 
   await service.selectHostAccountIfIdle('b', () => {})
+  expect(warmups).toEqual([])
   await service.selectAccount('a')
+  expect(warmups).toEqual(['a'])
   expect(origins).toEqual([true, undefined])
 })
 

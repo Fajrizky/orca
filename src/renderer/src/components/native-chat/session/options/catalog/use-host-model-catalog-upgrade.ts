@@ -1,5 +1,9 @@
-import { codexCatalogInvalidationKey } from '../../../../../../../shared/settings/codex-catalog-selection'
 import {
+  catalogHost,
+  catalogInvalidationKey
+} from '../../../../../../../shared/settings/managed-catalog-selection'
+import {
+  useMemo,
   useCallback,
   useEffect,
   useRef,
@@ -100,27 +104,28 @@ export function useHostModelCatalogUpgrade(args: {
     () => (agent === 'antigravity' ? readAntigravityChatCatalogVersion(target) : 0),
     () => 0
   )
-  // Re-read Claude/Codex catalogs on active account switch, removal, or re-sign-in so chats at rest clear immediately.
-  const managedAccountKey = useAppStore((s) => {
-    const settings = enabled && target.kind === 'local' ? s.settings : null
-    if (!settings || (agent !== 'claude' && agent !== 'codex')) {
-      return ''
+  const provider =
+    enabled && target.kind === 'local' && (agent === 'claude' || agent === 'codex')
+      ? agent === 'claude'
+        ? 'claude'
+        : 'codex'
+      : undefined
+  const manual = useAppStore((s) => (provider ? (s.catalogSelection?.[provider]?.manual ?? 0) : 0))
+  const bound = !!provider && args.providerRunning === true && (!newLaunch || args.hasTurn === true)
+  const binding = useMemo(() => {
+    const settings = useAppStore.getState().settings
+    return {
+      waitKey,
+      fence,
+      manual,
+      id: provider && bound && settings ? catalogHost(settings, provider) : undefined
     }
-    if (agent === 'codex') {
-      return codexCatalogInvalidationKey(
-        settings,
-        s.codexCatalogSelection,
-        args.providerRunning === true && (!newLaunch || args.hasTurn === true)
-      )
-    }
-    const id =
-      settings.activeClaudeManagedAccountIdsByRuntime?.host ??
-      settings.activeClaudeManagedAccountId ??
-      null
-    const accounts = settings.claudeManagedAccounts
-    const active = id ? accounts?.find((entry) => entry.id === id) : undefined
-    return `${id ?? ''}:${active?.lastAuthenticatedAt ?? ''}`
-  })
+  }, [provider, bound, waitKey, fence, manual])
+  const managedAccountKey = useAppStore((s) =>
+    provider && s.settings
+      ? catalogInvalidationKey(s.settings, provider, s.catalogSelection, binding.id)
+      : ''
+  )
   const catalogVersion = `${antigravityCatalogVersion}\u0000${managedAccountKey}`
   const [verdict, setVerdict] = useState<{
     key: string
@@ -161,8 +166,16 @@ export function useHostModelCatalogUpgrade(args: {
     // A read sent before the chat's first turn or send answers for the account a new chat pins;
     // so does the listing such a read waits on, whichever later run picks that up. Each new read decides alone.
     const readRecords = recordsNewChat.current
+    const currentHost = () => {
+      const settings = useAppStore.getState().settings
+      return provider && !bound && settings ? catalogHost(settings, provider) : undefined
+    }
+    const hostAtRead = currentHost()
+    const listingKey = hostAtRead === undefined ? waitKey : JSON.stringify([waitKey, hostAtRead])
+    const expired = () => stale || hostAtRead !== currentHost()
     const waitRecords =
-      readRecords || (recordingWait.current === waitKey && isHostModelListingWaitInFlight(waitKey))
+      readRecords ||
+      (recordingWait.current === listingKey && isHostModelListingWaitInFlight(listingKey))
     const params = {
       agent,
       sessionId,
@@ -181,7 +194,7 @@ export function useHostModelCatalogUpgrade(args: {
       event: 'demand' | 'progress' = 'demand',
       records = readRecords
     ): void => {
-      if (stale) {
+      if (expired()) {
         return
       }
       const next = readAgentSessionUnavailable(catalog?.unavailable)
@@ -209,10 +222,13 @@ export function useHostModelCatalogUpgrade(args: {
     }
     let leave: (() => void) | null = null
     const waitForListing = (): void => {
-      recordingWait.current = waitRecords ? waitKey : null
+      recordingWait.current = waitRecords ? listingKey : null
       leave = joinHostModelListingWait(
-        waitKey,
-        () => read(true),
+        listingKey,
+        () =>
+          hostAtRead !== currentHost()
+            ? Promise.reject(new Error('Host account changed'))
+            : read(true),
         (catalog) => {
           apply(
             catalog,
@@ -220,13 +236,13 @@ export function useHostModelCatalogUpgrade(args: {
             'progress',
             waitRecords
           )
-          if (catalog && catalog.origin !== 'unknown' && !catalog.listingInProgress) {
+          if (!expired() && catalog && catalog.origin !== 'unknown' && !catalog.listingInProgress) {
             onListingLanded?.()
           }
         }
       )
     }
-    if (isHostModelListingWaitInFlight(waitKey)) {
+    if (isHostModelListingWaitInFlight(listingKey)) {
       // Register a newly chosen target with the host's shared in-flight discovery.
       if (selectedModel) {
         void read(false)
@@ -243,7 +259,7 @@ export function useHostModelCatalogUpgrade(args: {
     } else {
       void read(false)
         .then((catalog) => {
-          if (stale) {
+          if (expired()) {
             return
           }
           apply(catalog)
@@ -253,7 +269,7 @@ export function useHostModelCatalogUpgrade(args: {
           }
         })
         .catch(() => {
-          if (!stale) {
+          if (!expired()) {
             apply(null)
           }
         })
@@ -266,6 +282,8 @@ export function useHostModelCatalogUpgrade(args: {
     activeOptionRecordRef,
     agent,
     catalogVersion,
+    provider,
+    bound,
     enabled,
     fence,
     newLaunch,

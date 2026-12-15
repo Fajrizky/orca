@@ -224,10 +224,10 @@ export class CodexAccountSelection {
   }
 
   // Notify every window of changes made by the CLI, paired clients, or other windows.
-  saveSettings(patch: Partial<GlobalSettings>, automaticCodexSelection = false): void {
+  saveSettings(patch: Partial<GlobalSettings>, automaticAccountSelection = false): void {
     this.dependencies.store.updateSettings(patch, {
       notifyListeners: true,
-      automaticCodexSelection
+      automaticAccountSelection
     })
   }
 

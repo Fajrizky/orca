@@ -41,13 +41,13 @@ export const settingsApi = {
     ipcRenderer.invoke('settings:previewWarpThemeImport', source),
 
   onChanged: (
-    callback: (updates: Record<string, unknown>, automaticCodexSelection?: boolean) => void
+    callback: (updates: Record<string, unknown>, automaticAccountSelection?: boolean) => void
   ): (() => void) => {
     const listener = (
       _event: Electron.IpcRendererEvent,
       updates: Record<string, unknown>,
-      automaticCodexSelection?: boolean
-    ): void => callback(updates, automaticCodexSelection)
+      automaticAccountSelection?: boolean
+    ): void => callback(updates, automaticAccountSelection)
     ipcRenderer.on('settings:changed', listener)
     return () => ipcRenderer.removeListener('settings:changed', listener)
   }

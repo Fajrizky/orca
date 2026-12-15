@@ -78,7 +78,7 @@ export class ProfilePreferences {
       updates: Partial<GlobalSettings>,
       settings: GlobalSettings,
       originWebContentsId?: number,
-      automaticCodexSelection?: boolean
+      automaticAccountSelection?: boolean
     ) => void
   ): () => void {
     const listeners = this[profilePreferencesContext].runtime.settingsChangeListeners
@@ -97,7 +97,7 @@ export class ProfilePreferences {
     options: {
       notifyListeners?: boolean
       originWebContentsId?: number
-      automaticCodexSelection?: boolean
+      automaticAccountSelection?: boolean
     } = {}
   ): GlobalSettings {
     const { runtime, scheduling, chatHistoryWrites } = this[profilePreferencesContext]
@@ -115,7 +115,12 @@ export class ProfilePreferences {
           scheduleSave(scheduling, ['settings'])
         },
         notifySettingsChanged: (changed, originWebContentsId) =>
-          notifySettingsChanged(this, changed, originWebContentsId, options.automaticCodexSelection)
+          notifySettingsChanged(
+            this,
+            changed,
+            originWebContentsId,
+            options.automaticAccountSelection
+          )
       },
       updates,
       options
@@ -267,14 +272,14 @@ export function notifySettingsChanged(
   owner: ProfilePreferences,
   updates: Partial<GlobalSettings>,
   originWebContentsId?: number,
-  automaticCodexSelection?: boolean
+  automaticAccountSelection?: boolean
 ): void {
   for (const listener of owner[profilePreferencesContext].runtime.settingsChangeListeners) {
     listener(
       updates,
       owner[profilePreferencesContext].runtime.state.settings,
       originWebContentsId,
-      automaticCodexSelection
+      automaticAccountSelection
     )
   }
 }

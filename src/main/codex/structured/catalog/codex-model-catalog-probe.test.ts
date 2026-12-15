@@ -1,9 +1,9 @@
 import {
-  codexCatalogInvalidationKey,
-  nextCodexCatalogSelection,
-  type CodexCatalogSelection
-} from '../../../../shared/settings/codex-catalog-selection'
-import { shouldWarmAccountCatalog } from '../../../providers/accounts/provider-account-catalog-warmup'
+  catalogInvalidationKey,
+  shouldWarmAccountCatalog,
+  nextCatalogSelection,
+  type CatalogSelection
+} from '../../../../shared/settings/managed-catalog-selection'
 import { createCodexAccountSettings } from '../../../codex-accounts/account-management/codex-account-settings-fixture'
 import { mkdtemp, rm, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -449,15 +449,20 @@ it('starts no catalog session for an automatic host move while a live chat stays
     activeCodexManagedAccountIdsByRuntime: { host, wsl: {} }
   })
   let settings = createCodexAccountSettings(home, patch('a'))
-  let selection: CodexCatalogSelection | undefined
-  const key = (bound: boolean) => codexCatalogInvalidationKey(settings, selection, bound)
+  let selection: CatalogSelection | undefined
+  const key = (bound: boolean) =>
+    catalogInvalidationKey(settings, 'codex', selection, bound ? 'a' : undefined)
   const move = async (host: string, automatic: boolean) => {
     const previous = key(true)
+    const stopped = key(false)
     const updates = patch(host)
-    selection = nextCodexCatalogSelection(settings, updates, selection, automatic)
+    selection = nextCatalogSelection(settings, updates, selection, automatic)
     settings = { ...settings, ...updates }
     if (shouldWarmAccountCatalog(updates, automatic)) {
       await runInStore(new AgentModelCatalogStore({ now: Date.now }), 'host')
+    }
+    if (stopped !== key(false)) {
+      await runInStore(new AgentModelCatalogStore({ now: Date.now }), 'stopped')
     }
     if (previous !== key(true)) {
       await runInStore(new AgentModelCatalogStore({ now: Date.now }), 'live')
@@ -466,12 +471,14 @@ it('starts no catalog session for an automatic host move while a live chat stays
   const initial = key(false)
   await move('b', true)
   expect(settings.activeCodexManagedAccountId).toBe('b')
-  expect(key(false)).not.toBe(initial)
+  expect(selection?.skipPreload).toBe(true)
+  expect(key(false)).toBe(initial)
   await move('c', true)
   expect(calls).toEqual([])
   expect(shouldWarmAccountCatalog({ ...patch('c'), codexManagedAccounts: [] }, true)).toBe(true)
   await move('a', false)
+  expect(selection?.skipPreload).toBe(false)
   for (const method of ['start', 'account/read', 'model/list', 'config/read']) {
-    expect(calls.filter((call) => call === method)).toHaveLength(2)
+    expect(calls.filter((call) => call === method)).toHaveLength(3)
   }
 })

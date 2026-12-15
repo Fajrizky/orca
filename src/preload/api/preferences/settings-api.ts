@@ -27,7 +27,7 @@ export type SettingsApi = {
   previewKittyImport: (source?: TerminalConfigImportSource) => Promise<TerminalConfigImportPreview>
   previewWarpThemeImport: (source: WarpThemeImportSource) => Promise<WarpThemeImportPreview>
   onChanged: (
-    callback: (updates: Partial<GlobalSettings>, automaticCodexSelection?: boolean) => void
+    callback: (updates: Partial<GlobalSettings>, automaticAccountSelection?: boolean) => void
   ) => () => void
 }
 

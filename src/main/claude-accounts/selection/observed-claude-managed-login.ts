@@ -15,8 +15,8 @@ export function observedClaudeManagedLogin(
 ): ClaudeManagedAccount[] | null {
   if (
     account.email === login.email &&
-    account.organizationUuid === login.organizationUuid &&
-    account.organizationName === login.organizationName
+    (account.organizationUuid ?? null) === login.organizationUuid &&
+    (account.organizationName ?? null) === login.organizationName
   ) {
     return null
   }

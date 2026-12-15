@@ -10,7 +10,6 @@ import {
 } from '../../../shared/agent-accounts/managed-account-display-names'
 import type { RateLimitService } from '../../rate-limits/service/rate-limit-service'
 import { claudeStateFile, readClaudeFolderLogin } from '../sign-in/claude-account-folder'
-import { invalidateClaudeLoginRenewalChecks } from '../runtime-auth/claude-login-renewal-due'
 import { savedWslClaudeAccountHome } from '../profiles/wsl/claude-profile-wsl-paths'
 import type { ClaudeRuntimeAuthService } from '../runtime-auth-service'
 import {
@@ -29,6 +28,7 @@ import { CLAUDE_ACCOUNT_NEEDS_SIGN_IN_MESSAGE } from '../../../shared/agent-acco
 import {
   accountHoldsNoLogin,
   claudeSelectionApplier,
+  saveClaudeAccountSettings,
   type ClaudeSelectionOutcome
 } from './claude-account-selection-sync'
 import {
@@ -52,7 +52,7 @@ export type ClaudeAccountStore = {
   getSettings: () => ClaudeAccountSettings
   updateSettings: (
     patch: Partial<ClaudeAccountSettings>,
-    options?: { notifyListeners?: boolean }
+    options?: { notifyListeners?: boolean; automaticAccountSelection?: boolean }
   ) => unknown
 }
 
@@ -88,7 +88,7 @@ export class ClaudeAccountSelection {
   /** Saves and publishes a selection, restoring the earlier one on failure. */
   private readonly applySelection = claudeSelectionApplier(
     () => this.runtimeAuth,
-    (patch) => this.saveSettings(patch),
+    (patch, automatic) => this.saveSettings(patch, automatic),
     (outcome) => this.selectionApplied(outcome)
   )
 
@@ -253,11 +253,16 @@ export class ClaudeAccountSelection {
       accountId,
       effectiveTarget
     )
-    await this.applySelection(previous, effectiveTarget, {
-      activeClaudeManagedAccountId:
-        effectiveTarget?.runtime === 'wsl' ? nextSelection.host : accountId,
-      activeClaudeManagedAccountIdsByRuntime: nextSelection
-    })
+    await this.applySelection(
+      previous,
+      effectiveTarget,
+      {
+        activeClaudeManagedAccountId:
+          effectiveTarget?.runtime === 'wsl' ? nextSelection.host : accountId,
+        activeClaudeManagedAccountIdsByRuntime: nextSelection
+      },
+      beforeCommit !== undefined
+    )
     this.selectionApplied('moved')
     this.refreshUsage(
       outgoingAccountId ?? hostSystemDefaultUsageId('claude', effectiveTarget),
@@ -290,15 +295,8 @@ export class ClaudeAccountSelection {
     return account
   }
 
-  saveSettings(patch: Partial<ClaudeAccountSettings>): void {
-    if (
-      patch.claudeManagedAccounts ||
-      patch.activeClaudeManagedAccountId !== undefined ||
-      patch.activeClaudeManagedAccountIdsByRuntime
-    ) {
-      invalidateClaudeLoginRenewalChecks()
-    }
-    this.store.updateSettings(patch, { notifyListeners: true })
+  saveSettings(patch: Partial<ClaudeAccountSettings>, automatic = false): void {
+    saveClaudeAccountSettings(this.store, patch, automatic)
   }
 
   private pruneSelection(): void {

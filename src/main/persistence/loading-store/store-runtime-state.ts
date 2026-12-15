@@ -187,7 +187,7 @@ export class StoreRuntimeState {
       updates: Partial<GlobalSettings>,
       settings: GlobalSettings,
       originWebContentsId?: number,
-      automaticCodexSelection?: boolean
+      automaticAccountSelection?: boolean
     ) => void
   >()
   uiChangeListeners = new Set<(ui: PersistedState['ui']) => void>()
