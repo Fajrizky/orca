@@ -42,6 +42,11 @@ import {
 import { usesModelSpecificAcpEfforts } from '../../../../../../../shared/agent-session/options/model-catalog/agent-model-catalog-ownership'
 import { AGENT_SESSION_MODEL_EFFORT_DISCOVERY_CAPABILITY } from '../../../../../../../shared/agent-session/capabilities/structured-agent-session-surface-capabilities'
 
+function readCatalogHost(provider: 'claude' | 'codex') {
+  const settings = useAppStore.getState().settings
+  return settings ? catalogHost(settings, provider) : undefined
+}
+
 const subscribeToNothing = (): (() => void) => () => {}
 
 /** Warm visible chats from the host catalog and share one listing wait per chat. Recheck held unavailability on agent changes, focus and turn edges. */
@@ -113,12 +118,11 @@ export function useHostModelCatalogUpgrade(args: {
   const manual = useAppStore((s) => (provider ? (s.catalogSelection?.[provider]?.manual ?? 0) : 0))
   const bound = !!provider && args.providerRunning === true && (!newLaunch || args.hasTurn === true)
   const binding = useMemo(() => {
-    const settings = useAppStore.getState().settings
     return {
       waitKey,
       fence,
       manual,
-      id: provider && bound && settings ? catalogHost(settings, provider) : undefined
+      id: provider && bound ? readCatalogHost(provider) : undefined
     }
   }, [provider, bound, waitKey, fence, manual])
   const managedAccountKey = useAppStore((s) =>
@@ -166,10 +170,7 @@ export function useHostModelCatalogUpgrade(args: {
     // A read sent before the chat's first turn or send answers for the account a new chat pins;
     // so does the listing such a read waits on, whichever later run picks that up. Each new read decides alone.
     const readRecords = recordsNewChat.current
-    const currentHost = () => {
-      const settings = useAppStore.getState().settings
-      return provider && !bound && settings ? catalogHost(settings, provider) : undefined
-    }
+    const currentHost = () => (provider && !bound ? readCatalogHost(provider) : undefined)
     const hostAtRead = currentHost()
     const listingKey = hostAtRead === undefined ? waitKey : JSON.stringify([waitKey, hostAtRead])
     const expired = () => stale || hostAtRead !== currentHost()
