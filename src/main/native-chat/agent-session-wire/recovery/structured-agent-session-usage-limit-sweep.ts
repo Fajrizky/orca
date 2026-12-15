@@ -1,3 +1,4 @@
+import { manualSwitchFloorForChild } from './structured-agent-session-manual-switch-floor'
 import type { AgentSessionStatusSummary } from '../../../../shared/agent-session/agent-session-wire'
 import {
   cancelsCut,
@@ -74,7 +75,11 @@ export async function updateUsageLimitCancel(args: {
     await write(input.sessionId, { turnItemId: input.turnItemId, resetsAt: input.resetsAt })
     if (allowSwitch) {
       const provider = deps.host.store.getRecord(input.sessionId)?.provider
-      deps.host.usageLimitAutoContinue?.allowSwitchForCut?.(provider, cut.turnEndedAt)
+      const auto = deps.host.usageLimitAutoContinue
+      if (provider) {
+        manualSwitchFloorForChild(auto?.automaticSwitchAdapters?.get(provider))
+      }
+      auto?.allowSwitchForCut?.(provider, cut.turnEndedAt)
     }
     deps.publish(input.sessionId)
     onChanged?.(input.sessionId)

@@ -1,5 +1,6 @@
 // Replace a chat's agent the chat outgrew: before a send's handover, or after an account switch.
 
+import { manualSwitchFloorForChild } from '../recovery/structured-agent-session-manual-switch-floor'
 import type { AgentJournalSubmission } from '../../../../shared/agent-session/journal/agent-session-journal-types'
 import type { StructuredAgentSessionClientDelivery } from '../publication/subscribers/structured-agent-session-client-delivery'
 import type {
@@ -78,9 +79,11 @@ function childStaysOnAutomaticAccountSwitch(
     record &&
     record.location.executionHostId === deps.store.hostId &&
     record.location.wslDistro === null
-      ? deps.usageLimitAutoContinue?.automaticSwitchAdapters?.get(record.provider)?.after()
+      ? manualSwitchFloorForChild(
+          deps.usageLimitAutoContinue?.automaticSwitchAdapters?.get(record.provider)
+        )
       : undefined
-  if (floor === undefined || !Number.isFinite(floor)) {
+  if (floor === undefined) {
     return false
   }
   if (

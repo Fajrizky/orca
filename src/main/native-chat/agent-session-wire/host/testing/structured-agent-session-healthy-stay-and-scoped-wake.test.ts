@@ -40,6 +40,9 @@ it('keeps healthy live chats on A across automatic A->B->C switches while new st
       isAutomaticAccountSwitchingOn: () => true,
       isWorkspaceAsleep: () => false,
       subscribe: () => () => {},
+      allowSwitchForCut: () => {
+        manualFloor = 0
+      },
       automaticSwitchAdapters: new Map<AutomaticSwitchProvider, AutomaticSwitchAdapter>([
         [
           'claude',
@@ -123,7 +126,20 @@ it('keeps healthy live chats on A across automatic A->B->C switches while new st
 
     // A later manual choice advances the floor past the child's launch and retires the healthy A child.
     now += 100
+    const sibling = (await host.conversation(freshId)).journal
+    await appendUsageLimitedTurn(sibling, {
+      resetsAt: RESET,
+      fence: store.getRecord(freshId)!.lease.runtimeFence
+    })
+    const cut = await sibling.reads.usageLimitCut()
     manualFloor = now
+    // Resume lowers the switch cutoff before the original chat observes the manual choice.
+    await host.usageLimitContinue.resume({
+      sessionId: freshId,
+      turnItemId: cut!.turnItemId,
+      resetsAt: RESET
+    })
+    expect(manualFloor).toBe(0)
     const manualFollow = rig.send('Follow manual C')
     expect(await manualFollow.result).toMatchObject({ ok: true })
     await eventually(() =>

@@ -1,3 +1,4 @@
+import { manualSwitchFloorForChild } from '../recovery/structured-agent-session-manual-switch-floor'
 import type { AgentModelCatalogSource } from '../../agent-model-catalog/agent-model-catalog-service-contract'
 // The attach's last commit: the child it spawned or kept becomes the session's, its sink the one
 // the session's events go through, and its open begins.
@@ -96,10 +97,11 @@ export async function publishAttachedChild(
       : null
   const launchedAt =
     typeof reattachedStart === 'number' && reattachedStart > 0 ? reattachedStart : context.now()
-  const floor = record
-    ? context.deps.usageLimitAutoContinue?.automaticSwitchAdapters?.get(record.provider)?.after()
+  const manualSwitchFloor = record
+    ? manualSwitchFloorForChild(
+        context.deps.usageLimitAutoContinue?.automaticSwitchAdapters?.get(record.provider)
+      )
     : undefined
-  const manualSwitchFloor = floor !== undefined && Number.isFinite(floor) ? floor : undefined
   const child =
     owner === 'acquired'
       ? {
