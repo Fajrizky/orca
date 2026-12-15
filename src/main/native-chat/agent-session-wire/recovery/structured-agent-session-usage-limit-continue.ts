@@ -127,16 +127,16 @@ export class StructuredAgentSessionUsageLimitContinue {
     clearInterval(this.timer)
     this.stopSettings?.()
     this.stopAccounts?.()
+    this.pendingHoldIds.clear()
     ;[
-      this.pendingHoldIds,
       this.limitedProviders,
       this.limitReached,
       this.cold,
       this.attempts,
       this.restarts,
-      this.holds
-    ].forEach((c) => c.clear())
-    this.deps.accountSwitch?.clear()
+      this.holds,
+      this.deps.accountSwitch
+    ].forEach((c) => c?.clear())
   }
 
   private wakeForHold(sessionId: string): void {
@@ -179,13 +179,12 @@ export class StructuredAgentSessionUsageLimitContinue {
 
   /** Drops what the sweep keeps for chats no longer open. */
   private retainShown(visible: readonly string[]): void {
-    const retainables = [this.limitedProviders, this.cold, this.holds, this.deps.accountSwitch]
     this.shown = retainUsageLimitShown({
       visible,
       prevShown: this.shown,
       told: this.told,
       attempts: this.attempts,
-      retainables
+      retainables: [this.limitedProviders, this.cold, this.holds, this.deps.accountSwitch]
     })
   }
 

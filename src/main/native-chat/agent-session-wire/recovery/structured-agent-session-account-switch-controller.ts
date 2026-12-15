@@ -17,15 +17,7 @@ import type {
   AutomaticSwitchAdapter,
   AutomaticSwitchProvider
 } from '../../../providers/accounts/automatic-switch-adapter'
-import { AGENT_SESSION_TURN_NOTICE_PRESENTATION } from '../../../../shared/agent-session/journal/agent-session-turn-notice'
-import {
-  automaticSwitchMovedToSentence,
-  automaticSwitchNoteClientMessageId
-} from '../../../../shared/agent-session/journal/automatic-switch-note'
-import {
-  createAutomaticSwitchNoteWriter,
-  writeStructuredAgentSessionOrcaNote
-} from '../structured-agent-session-orca-note'
+import { createAutomaticSwitchNoteWriter } from '../structured-agent-session-orca-note'
 import {
   createAccountSwitchVerdicts,
   eligibleAccountSwitchCut
@@ -248,25 +240,13 @@ export function createAccountSwitchController(
       }
     }
   }
-  const noteMoved = async (id: string, turnItemId: string, label: string): Promise<void> => {
-    if (!label.trim() || !isUsageLimitChatOpen(store, id)) {
-      return
-    }
-    try {
-      await writeStructuredAgentSessionOrcaNote(
-        host,
-        id,
-        automaticSwitchNoteClientMessageId(turnItemId),
-        {
-          kind: 'status',
-          text: automaticSwitchMovedToSentence(label),
-          tone: 'notice',
-          presentation: AGENT_SESSION_TURN_NOTICE_PRESENTATION
-        }
-      )
-    } catch (error) {
-      warn(error)
+  const reconcileWaiting = async (id: string, cut: HostUsageLimitCut) => {
+    const record = store.getRecord(id)
+    const adapter = record && auto?.automaticSwitchAdapters?.get(record.provider)
+    const journal = context.sessions.get(id)?.journal
+    if (adapter && journal && cut.turnEndedAt !== undefined && cut.turnEndedAt <= adapter.after()) {
+      await notes.dismissWaiting(id, cut, adapter.label, journal)
     }
   }
-  return { ...verdicts, begin, noteMoved }
+  return { ...verdicts, begin, reconcileWaiting }
 }

@@ -154,14 +154,9 @@ export function sendSwitchedUsageLimitContinue(args: {
   return sendUsageLimitContinue({
     ...args,
     onAccepted: () => {
-      const automatic = deps.accountSwitch?.wasSwitched(id, switchCut) === true
       deps.accountSwitch?.confirmContinued(id, switchCut)
       holds.clearManualWake(id)
       onContinued?.(id)
-      const label = automatic ? undefined : holds.usableMoveLabel(id, cut)
-      if (label) {
-        void deps.accountSwitch?.noteMoved(id, cut.turnItemId, label)
-      }
     },
     onTerminalFailure: (r) => deps.accountSwitch?.failSwitched(id, switchCut, r)
   })
@@ -211,6 +206,8 @@ export async function runUsageLimitContinueSweep(args: {
       }
       if (!(await holds.attribute(id, deps.host, read, deps.now()))) {
         discardedAttribution = true
+      } else if (holds.hasUsableSelection(id, read)) {
+        await deps.accountSwitch?.reconcileWaiting(id, read)
       }
     } else {
       holds.clearManualWake(id)

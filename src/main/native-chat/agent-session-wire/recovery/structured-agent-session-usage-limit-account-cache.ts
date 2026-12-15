@@ -26,10 +26,11 @@ import { isSignedOutReSignInMove } from '../../../providers/accounts/automatic-s
 import type { AgentSessionRecord } from '../../../../shared/agent-session/lifecycle/agent-session-record'
 import type { StructuredAgentSessionHostDeps } from '../host/structured-agent-session-host-types'
 
-export type UsageLimitAccountMove = {
+export type UsageLimitAccountSelection = {
   cut: string
   to: AgentSessionAccountHome
-  at: number
+  /** Only an approved follow has a start time. */
+  at?: number
 } & Partial<UsageLimitSavedAccountMove> &
   /** The account moved to, when it is out of quota too; its label is '' when it has none. */
   Partial<UsageLimitAccountLabel>
@@ -158,28 +159,6 @@ export function resolveAccountMoveCandidate(args: {
   return { compareHome, movedTo, savedMove, reSignIn }
 }
 
-/** Keep the first observed move time while the cut, target and target quota stay the same. */
-export function noteAccountMove(
-  moves: Map<string, UsageLimitAccountMove>,
-  id: string,
-  move: UsageLimitAccountMove | null,
-  label: () => UsageLimitAccountLabel | undefined
-): void {
-  if (!move) {
-    moves.delete(id)
-    return
-  }
-  const prior = moves.get(id)
-  if (
-    prior?.cut !== move.cut ||
-    !sameAccountHome(prior.to, move.to) ||
-    prior.account !== move.account ||
-    prior.limitedUntil !== move.limitedUntil
-  ) {
-    moves.set(id, { ...move, ...label() })
-  }
-}
-
 export async function wakeMovedUsageLimitSessions(args: {
   sessionIds: readonly string[]
   isDisposed: () => boolean
@@ -224,30 +203,49 @@ export async function wakeMovedUsageLimitSessions(args: {
   }
 }
 
-export function isMovedFreeForCut(
-  moved: UsageLimitAccountMove | undefined,
-  automaticMoved: boolean,
-  approvedManualCut: string | null | undefined,
-  cutId: string
-): boolean {
-  return (
-    moved?.cut === cutId &&
-    moved.limitedUntil === undefined &&
-    (automaticMoved || approvedManualCut === cutId)
-  )
+export function recordAccountSelection(
+  moves: Map<string, UsageLimitAccountSelection>,
+  id: string,
+  cut: string,
+  to: AgentSessionAccountHome | null,
+  saved: UsageLimitSavedAccountMove | null,
+  now: number,
+  authorized: boolean,
+  label: (account: string) => UsageLimitAccountLabel | undefined
+): void {
+  if (!to) {
+    moves.delete(id)
+    return
+  }
+  const prior = moves.get(id)
+  if (
+    prior?.cut === cut &&
+    sameAccountHome(prior.to, to) &&
+    (prior.at !== undefined) === authorized &&
+    prior.account === saved?.account &&
+    prior.limitedUntil === saved?.limitedUntil
+  ) {
+    return
+  }
+  moves.set(id, {
+    cut,
+    to,
+    ...saved,
+    ...(authorized ? { at: saved?.limitedUntil ?? now } : {}),
+    ...(saved?.limitedUntil !== undefined ? (label(saved.account) ?? { label: '' }) : {})
+  })
 }
 
 export function accountSwitchReset<T extends NativeChatUsageLimitCut>(
   id: string,
   cut: T,
-  moved: ReadonlyMap<string, UsageLimitAccountMove>,
+  moved: ReadonlyMap<string, UsageLimitAccountSelection>,
   relaunched: UsageLimitRelaunchedCuts
 ): T & SwitchReset {
-  const at = relaunched.at(id, switchFreeIdentity(cut))
-  return withMovedCutReset(
-    moved.get(id) ?? (at ? { cut: switchFreeIdentity(cut), at } : undefined),
-    cut
-  )
+  const key = switchFreeIdentity(cut)
+  const candidate = moved.get(id)
+  const at = candidate?.cut === key ? candidate.at : relaunched.at(id, key)
+  return withMovedCutReset(at === undefined ? undefined : { cut: key, at }, cut)
 }
 
 export function accountSwitchRoom(
@@ -265,4 +263,13 @@ export function accountSwitchRoom(
     scope: scopes.get(id),
     now
   })
+}
+
+export function effectiveAccountReset(
+  selected: UsageLimitAccountSelection | undefined,
+  reset: number
+): number {
+  return selected?.at !== undefined
+    ? (selected.limitedUntil ?? Math.min(reset, selected.at))
+    : Math.max(reset, selected?.limitedUntil ?? reset)
 }

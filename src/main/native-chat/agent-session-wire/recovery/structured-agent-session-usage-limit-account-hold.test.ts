@@ -24,7 +24,7 @@ const CUT: NativeChatUsageLimitCut & { fence: number } = {
 }
 
 function attributed(current: LegacyAgentSessionAccountHome, reading: ProviderRateLimits | null) {
-  const holds = new UsageLimitAccountHolds()
+  const holds = new UsageLimitAccountHolds(undefined, () => true)
   // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: attribution reads only these fields
   const host = {
     store: {
@@ -103,7 +103,7 @@ it('does not use an old-account reading after a moved chat changes reading sourc
 })
 
 it('keeps stale known spending on a moved account past the reading wait', async () => {
-  const holds = new UsageLimitAccountHolds()
+  const holds = new UsageLimitAccountHolds(undefined, () => true)
   const exhausted = {
     ...reading({ usedPercent: 100, resetsAt: SWITCHED + 3_600_000 }),
     updatedAt: ENDED - 1
@@ -152,7 +152,7 @@ it('releases a moved chat from picker room that arrived after its turn before th
   expect(holds.ready('chat', cut, SWITCHED)).toBe(true)
 })
 
-it('does not release a moved chat from room that predates its turn', async () => {
+it('does not backdate an approved switch to a reading that predates its turn', async () => {
   const room = {
     ...reading({ usedPercent: 0, resetsAt: SWITCHED + 3_600_000 }),
     updatedAt: ENDED - 1
@@ -160,7 +160,7 @@ it('does not release a moved chat from room that predates its turn', async () =>
   const holds = await attributed(NEXT, room)
   const cut = { ...holds.withSwitchReset('chat', CUT), resetsAt: SWITCHED }
   expect(holds.verdict('chat', cut, SWITCHED).resetsAt).toBe(SWITCHED)
-  expect(holds.ready('chat', cut, SWITCHED)).toBe(false)
+  expect(holds.ready('chat', cut, SWITCHED)).toBe(true)
 })
 
 it('leaves an unknown reset unknown when the chat never moved accounts', async () => {
@@ -380,7 +380,7 @@ it.each([
   }
 )
 
-it('keeps a moved cut schedulable when the only room reading is older than a day', async () => {
+it('keeps a manual selection on its original schedule when the only room reading is older than a day', async () => {
   const now = ENDED + 3 * NATIVE_CHAT_USAGE_LIMIT_MAX_OVERDUE_MS
   let refreshes = 0
   const holds = new UsageLimitAccountHolds()
@@ -414,7 +414,7 @@ it('keeps a moved cut schedulable when the only room reading is older than a day
   const cut = holds.withSwitchReset('chat', limited)
   expect(holds.schedulable('chat', cut, now + 20_000)).toBe(true)
   expect(holds.ready('chat', cut, now + 20_000)).toBe(false)
-  expect(refreshes).toBe(1)
+  expect(refreshes).toBe(0)
 })
 
 it('immediate wake runs only for automatic switches or approved manual wakes, and blocks unusable/open-work/switch-back', async () => {
@@ -475,20 +475,21 @@ it('immediate wake runs only for automatic switches or approved manual wakes, an
   let state = await run()
   expect(state.holds.ready('chat', state.cut, SWITCHED)).toBe(false)
 
+  expect(state.holds.verdict('chat', state.cut, SWITCHED).resetsAt).toBe(resetsAt)
+  expect(state.holds.ready('chat', state.cut, SWITCHED + 180_000)).toBe(false)
+
   // Automatic switch to usable target B: ready immediately with no grace wait.
   state = await run({ automatic: true })
   expect(state.holds.ready('chat', state.cut, SWITCHED)).toBe(true)
 
-  // Approved manual wake to usable target B: ready immediately with no grace wait, label set.
+  // An approved wake skips the grace period.
   state = await run({ approvedManual: true })
   expect(state.holds.ready('chat', state.cut, SWITCHED)).toBe(true)
-  expect(state.holds.usableMoveLabel('chat', state.cut)).toBe('personal@example.test')
 
   // Paused target B: still usable when manually selected and approved.
   settings = { ...settings, pausedAccounts: { claude: ['acct-b'] } }
   state = await run({ approvedManual: true })
   expect(state.holds.ready('chat', state.cut, SWITCHED)).toBe(true)
-  expect(state.holds.usableMoveLabel('chat', state.cut)).toBe('personal@example.test')
 
   // Relaunched cut (fence 4 > cut fence 3) on A with usable B: ready immediately once approved.
   launchedFence = 4
@@ -510,7 +511,6 @@ it('immediate wake runs only for automatic switches or approved manual wakes, an
     ]
   }
   state = await run({ approvedManual: true })
-  expect(state.holds.usableMoveLabel('chat', state.cut)).toBeUndefined()
   expect(state.holds.ready('chat', state.cut, SWITCHED + 60_000)).toBe(false)
   expect(state.holds.ready('chat', state.cut, resetsAt + 60_000)).toBe(false)
 
@@ -524,7 +524,6 @@ it('immediate wake runs only for automatic switches or approved manual wakes, an
     accountCooldowns: { claude: { 'acct-b': resetsAt + 3_600_000 } }
   }
   state = await run({ approvedManual: true })
-  expect(state.holds.usableMoveLabel('chat', state.cut)).toBeUndefined()
   expect(state.holds.ready('chat', state.cut, SWITCHED + 60_000)).toBe(false)
   expect(state.holds.ready('chat', state.cut, resetsAt + 60_000)).toBe(false)
 
@@ -546,7 +545,6 @@ it('immediate wake runs only for automatic switches or approved manual wakes, an
     []
   )
   state = await run({ approvedManual: true })
-  expect(state.holds.usableMoveLabel('chat', state.cut)).toBeUndefined()
   expect(state.holds.ready('chat', state.cut, SWITCHED + 60_000)).toBe(false)
   expect(state.holds.ready('chat', state.cut, resetsAt + 60_000)).toBe(false)
   cachedUsage = undefined
@@ -554,13 +552,11 @@ it('immediate wake runs only for automatic switches or approved manual wakes, an
   // Open work on the cut's agent: no move.
   openWork = true
   state = await run({ approvedManual: true })
-  expect(state.holds.usableMoveLabel('chat', state.cut)).toBeUndefined()
   expect(state.holds.ready('chat', state.cut, SWITCHED + 60_000)).toBe(false)
   openWork = false
 
   // Switched back to A: no move.
   currentHome = HIT
   state = await run({ approvedManual: true })
-  expect(state.holds.usableMoveLabel('chat', state.cut)).toBeUndefined()
   expect(state.holds.ready('chat', state.cut, SWITCHED + 60_000)).toBe(false)
 })
