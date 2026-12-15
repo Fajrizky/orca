@@ -1,3 +1,4 @@
+import { placeAcceptedAccountMoves } from '../journal/automatic-switch-note'
 import type { AgentJournalCursor } from '../journal/agent-session-journal-identity'
 import type {
   AgentJournalMessageItem,
@@ -258,6 +259,7 @@ export function projectStructuredAgentSessionMessageRows(
   if (shownStopped.size > 0) {
     moved = keepStoppedSendsInSendOrder(delivered, stoppedBeforeStart, shownStopped) || moved
   }
+  moved = placeAcceptedAccountMoves(visibleItems, delivered) || moved
   const ordered = moved
     ? Array.from(collapseProviderRetryRuns(delivered)).sort(compareNativeChatTranscriptMessages)
     : collapseProviderRetryRuns(delivered)

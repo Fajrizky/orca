@@ -1,3 +1,5 @@
+import type { NativeChatMessage } from '../../native-chat/native-chat-types'
+import { isRootAgentJournalItem } from './agent-session-journal-producer'
 // Shared wording and identity for Orca's automatic-switch journal notes so main and renderer stay in sync.
 
 import { parseAgentJournalItemKey } from './agent-session-journal-item-key'
@@ -37,21 +39,26 @@ export function readAutomaticSwitchMove(
   return onward ? { from: onward[1], to: onward[2] } : null
 }
 
+export function automaticSwitchMovedTurnItemId(item: AgentJournalRenderItem): string | undefined {
+  if (item.body.kind !== 'status' || !item.body.text.startsWith(MOVED_TO_PREFIX)) {
+    return undefined
+  }
+  const identity = parseAgentJournalItemKey(item.itemId)
+  return identity?.provider === 'orca' &&
+    identity.clientMessageId.startsWith(AUTOMATIC_SWITCH_NOTE_PREFIX)
+    ? identity.clientMessageId.slice(AUTOMATIC_SWITCH_NOTE_PREFIX.length)
+    : undefined
+}
+
 /** Turn item IDs whose usage-limit failure was folded into a "Moved to <account>." note. */
 export function automaticSwitchMovedTurnItemIds(
   items: readonly AgentJournalRenderItem[]
 ): ReadonlySet<string> {
   const moved = new Set<string>()
   for (const item of items) {
-    if (item.body.kind !== 'status' || !item.body.text.startsWith(MOVED_TO_PREFIX)) {
-      continue
-    }
-    const identity = parseAgentJournalItemKey(item.itemId)
-    if (
-      identity?.provider === 'orca' &&
-      identity.clientMessageId.startsWith(AUTOMATIC_SWITCH_NOTE_PREFIX)
-    ) {
-      moved.add(identity.clientMessageId.slice(AUTOMATIC_SWITCH_NOTE_PREFIX.length))
+    const id = automaticSwitchMovedTurnItemId(item)
+    if (id) {
+      moved.add(id)
     }
   }
   return moved
@@ -80,4 +87,49 @@ export function didLatestAutomaticSwitchMoveTo(
     }
   }
   return false
+}
+
+/** A receipt follows handover in the journal. Display the divider before the request it accepted. */
+export function placeAcceptedAccountMoves(
+  items: readonly AgentJournalRenderItem[],
+  messages: NativeChatMessage[]
+): boolean {
+  if (!items.some(automaticSwitchMovedTurnItemId)) {
+    return false
+  }
+  const dividers = new Map<string, string>()
+  const positions = new Map<string, AgentJournalRenderItem>()
+  let nextUser: AgentJournalRenderItem | undefined
+  for (let i = items.length - 1; i >= 0; i--) {
+    const item = items[i]!
+    const cut = automaticSwitchMovedTurnItemId(item)
+    if (cut) {
+      dividers.set(cut, item.itemId)
+      nextUser = undefined
+    } else if (
+      item.body.kind === 'message' &&
+      item.body.role === 'user' &&
+      isRootAgentJournalItem(item)
+    ) {
+      nextUser = item
+    } else if (nextUser) {
+      const divider = dividers.get(item.itemId)
+      if (divider) {
+        positions.set(divider, nextUser)
+      }
+    }
+  }
+  if (!positions.size) {
+    return false
+  }
+  for (const [index, message] of messages.entries()) {
+    const user = positions.get(message.id)
+    if (user) {
+      messages[index] = {
+        ...message,
+        journalPosition: { sequence: user.sequence, index: (user.sequenceIndex ?? 0) - 0.5 }
+      }
+    }
+  }
+  return true
 }
