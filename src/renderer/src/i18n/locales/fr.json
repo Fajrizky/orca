@@ -25518,7 +25518,6 @@
         "chatAgents": "Agents de l'interface de chat",
         "terminalAgents": "Disponibles comme agents de terminal",
         "terminalAgentsHint": "Pas de prise en charge de l'interface de chat, ces agents s'ouvrent donc dans un terminal.",
-        "chatAvailable": "Chat disponible",
         "agentsOpenIn": "Mode d'ouverture des agents",
         "terminalUi": "Interface du terminal",
         "noAgentsForChat": "<em>Aucun agent trouvé dans votre PATH.</em> L'interface de chat fonctionne avec {{agents}}. Installez-en un, ou continuez et ajoutez un agent plus tard.",

@@ -24187,7 +24187,6 @@
         "chatAgents": "Agentes com interface de chat",
         "terminalAgents": "Disponíveis como agentes de terminal",
         "terminalAgentsHint": "Sem suporte à interface de chat, eles abrem em um terminal.",
-        "chatAvailable": "Bate-papo disponível",
         "agentsOpenIn": "Agentes abrem em",
         "terminalUi": "Interface do terminal",
         "noAgentsForChat": "<em>Nenhum agente encontrado no PATH.</em> A interface de chat funciona com {{agents}}. Instale um agente ou continue e adicione um depois.",

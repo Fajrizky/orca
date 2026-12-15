@@ -27,13 +27,10 @@ export function AgentSectionHeader({
 export function AgentPickerButton({
   agent,
   selected,
-  detail,
   onClick
 }: {
   agent: AgentCatalogEntry
   selected: boolean
-  /** Muted second line, e.g. where the agent opens. */
-  detail?: React.ReactNode
   onClick: () => void
 }) {
   return (
@@ -51,15 +48,8 @@ export function AgentPickerButton({
       <span className="grid size-7 shrink-0 place-items-center rounded-md bg-muted text-foreground">
         <AgentIcon agent={agent.id} size={16} />
       </span>
-      <span className="min-w-0 flex-1">
-        <span className="block wrap-anywhere text-sm font-medium text-foreground">
-          {agent.label}
-        </span>
-        {detail ? (
-          <span className="mt-0.5 flex min-w-0 items-center gap-1 truncate text-[11px] text-muted-foreground [&_svg]:size-3 [&_svg]:shrink-0">
-            {detail}
-          </span>
-        ) : null}
+      <span className="min-w-0 flex-1 wrap-anywhere text-sm font-medium text-foreground">
+        {agent.label}
       </span>
       {selected ? (
         <span className="grid size-4 shrink-0 place-items-center rounded-full bg-foreground text-background">

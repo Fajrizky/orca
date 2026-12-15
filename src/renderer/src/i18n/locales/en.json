@@ -22956,7 +22956,6 @@
         "chatAgents": "Chat UI agents",
         "terminalAgents": "Available as terminal agents",
         "terminalAgentsHint": "No Chat UI support, so these fall back to a terminal.",
-        "chatAvailable": "Chat available",
         "agentsOpenIn": "Agents open in",
         "terminalUi": "Terminal UI",
         "noAgentsForChat": "<em>No agents found on your PATH.</em> Chat UI works with {{agents}}. Install one, or continue and add an agent later.",

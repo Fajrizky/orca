@@ -22942,7 +22942,6 @@
         "chatAgents": "Sohbet arayüzünü destekleyen ajanlar",
         "terminalAgents": "Terminalde kullanılabilen ajanlar",
         "terminalAgentsHint": "Bu ajanlar sohbet arayüzünü desteklemediğinden terminalde açılır.",
-        "chatAvailable": "Sohbet kullanılabilir",
         "agentsOpenIn": "Ajanların açılacağı yer",
         "terminalUi": "Terminal arayüzü",
         "noAgentsForChat": "<em>PATH üzerinde hiçbir ajan bulunamadı.</em> Sohbet arayüzü şu ajanlarla çalışır: {{agents}}. Birini kurun veya şimdi devam edip daha sonra bir ajan ekleyin.",
